@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import re
 import struct
 from dataclasses import dataclass, replace
 
 from wapper import __version__
-from wapper.scanner import PortResult, close, read_some, tls_request
+from wapper.scanner import PortResult, close, read_some, safe, tls_request
 from wapper.targets import Target
 
 IKE_PORT = 500
@@ -25,7 +24,7 @@ PPTP_REPLY = struct.Struct("!HHIHHHBBIIHH64s64s")
 
 # Vendor ID payloads that name the IKE implementation.
 IKE_VENDORS = {
-    hashlib.md5(b"strongSwan", usedforsecurity=False).digest(): "strongSwan",
+    bytes.fromhex("882fe56d6fd20dbc2251613b2ebe5beb"): "strongSwan",  # MD5 of the product name
     bytes.fromhex("12f5f28c457168a9702d9fe274cc"): "Cisco Unity",
     bytes.fromhex("1e2b516905991c7d7c96fcbfb587e461"): "Microsoft",
 }
@@ -192,12 +191,16 @@ async def detect_ike(target: Target, port: int, timeout: float) -> VpnFinding | 
     marker = bytes(4) if port == IKE_NAT_PORT else b""
     versions: set[int] = set()
     vendors: list[str] = []
-    for probe in (ike_v2_probe, ike_v1_probe):
+
+    async def ask(probe):
         spi = os.urandom(8)
         reply = await udp_exchange(target.address, port, marker + probe(spi), timeout)
         if marker and reply.startswith(marker):
             reply = reply[4:]
-        found = parse_ike(reply, spi)
+        return parse_ike(reply, spi)
+
+    # Both versions are asked at once, so a host without IKE costs one timeout and not two.
+    for found in await asyncio.gather(ask(ike_v2_probe), ask(ike_v1_probe)):
         if found:
             versions.add(found[0])
             vendors += [name for name in found[1] if name not in vendors]
@@ -309,7 +312,7 @@ async def detect_web_vpn(target: Target, port: int, banner: str, timeout: float)
     response = await _https(target, port, SSTP_REQUEST.format(host=target.name), timeout)
     if _is_ok(response):
         server = re.search(r"(?im)^Server:\s*(.+?)\s*$", response)
-        return finding("SSTP", f"server: {server.group(1)}" if server else "")
+        return finding("SSTP", f"server: {safe(server.group(1))}" if server else "")
     return None
 
 

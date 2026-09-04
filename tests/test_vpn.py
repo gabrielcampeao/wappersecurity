@@ -279,7 +279,7 @@ class CliTest(unittest.TestCase):
         code, out = self.run_cli()
         self.assertEqual(code, 0)
         self.assertIn("|__/|__/\\__,_/ .___/ .___/\\___/_/", out)
-        self.assertIn("wapper example.com --vpn", out)
+        self.assertIn("wapper 10.0.0.5 -p- -T4", out)
         self.assertNotIn("\033[", out)  # no color codes when the output is not a terminal
 
     def test_vpn_adds_its_ports_and_rejects_quick(self):
