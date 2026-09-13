@@ -1,0 +1,426 @@
+// wapper is a TCP port scanner with SSH, TLS, VPN, web, hosting and CVE detection.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	version   = "0.4.0"
+	fastPorts = 20
+	logoArt   = `
+ _      ______ _____  ____  ___  _____
+| | /| / / __ ` + "`" + `/ __ \/ __ \/ _ \/ ___/
+| |/ |/ / /_/ / /_/ / /_/ /  __/ /
+|__/|__/\__,_/ .___/ .___/\___/_/
+            /_/   /_/
+`
+	quickStart = `Commands:
+  wapper 192.168.1.10                     scan the 100 most common ports
+  wapper 192.168.1.0/24 -F                scan the top 20 ports of a network
+  wapper example.com -p 22,80,8000-8100   scan chosen ports and ranges
+  wapper 10.0.0.5 -p- -T4                 scan all 65535 ports, faster
+  wapper 10.0.0.5 -p- --quick             only find open ports, no detection
+  wapper -iL targets.txt --json -o r.json scan a list and save a JSON report
+  wapper -h                               show every option
+
+SSH, TLS, VPN, web, hosting provider and CVE detection run on their own for every scan.
+`
+	notice = "Scan only systems you own or have written permission to test."
+	usage  = "usage: wapper [options] target [target ...]"
+	help   = usage + `
+
+Asynchronous TCP port scanner. Every scan also grabs banners, audits SSH and TLS,
+looks at web pages, detects VPN services, names the hosting provider and looks up
+known CVEs, unless --quick is given.
+
+positional arguments:
+  targets               IP address, CIDR block or host name
+
+options:
+  -h, --help            show this help message and exit
+  -iL FILE              read targets from FILE
+  -4                    resolve host names to IPv4 only
+  -6                    resolve host names to IPv6 only
+  -p PORTS, --ports PORTS
+                        ports to scan, for example "22,80,8000-8100", or "-p-"
+                        for all
+  -F, --fast            scan only the 20 most common ports
+  --top N               scan the N most common ports (default: 100)
+  -T 0-5                timing template, from 0 (slow and quiet) to 5 (fast and
+                        noisy) (default: 3)
+  -t TIMEOUT, --timeout TIMEOUT
+                        seconds to wait for each connection (default: 1.5, set
+                        by -T)
+  -c CONCURRENCY, --concurrency CONCURRENCY
+                        simultaneous connections (default: 256, set by -T)
+  --vpn                 also scan the usual VPN ports (VPN detection itself
+                        always runs)
+  --quick               only find open ports: no banners and no SSH, TLS, VPN,
+                        web, hosting or CVE detection
+  -Pn                   scan every host, also those that look down (discovery
+                        runs for two or more hosts)
+  --no-lookup           send nothing to third parties: no address registry
+                        (RDAP) and no CVE database
+  --all                 also list closed and filtered ports
+  --json                print the report as JSON
+  -o FILE, --output FILE
+                        write the report to FILE
+  -q, --quiet           do not print the logo
+  --version             show the version and exit
+
+` + notice + "\n"
+)
+
+type timing struct {
+	timeout     float64
+	concurrency int
+}
+
+// -T level -> seconds to wait for each connection and simultaneous connections, as in
+// nmap: 0 is the slowest and quietest, 3 the default, 5 the most aggressive.
+var timings = []timing{{10, 1}, {5, 16}, {3, 64}, {1.5, 256}, {1, 512}, {0.5, 1024}}
+
+type options struct {
+	targets                       []string
+	targetFile, ports, output     string
+	network                       string // "ip", "ip4" or "ip6"
+	top, timing, concurrency      int
+	timeout                       float64
+	fast, vpn, quick, noDiscovery bool
+	noLookup, all, json, quiet    bool
+	showVersion, showHelp         bool
+	topGiven, family4, family6    bool
+}
+
+var valueOptions = map[string]string{"-p": "ports", "--ports": "ports", "--top": "top", "-T": "timing",
+	"-t": "timeout", "--timeout": "timeout", "-c": "concurrency", "--concurrency": "concurrency",
+	"-o": "output", "--output": "output", "-iL": "file"}
+
+func parseArgs(args []string) (*options, error) {
+	o := &options{top: len(commonPorts), timing: 3, network: "ip"}
+	flags := map[string]*bool{"-F": &o.fast, "--fast": &o.fast, "--vpn": &o.vpn, "--quick": &o.quick,
+		"-Pn": &o.noDiscovery, "--no-lookup": &o.noLookup, "--all": &o.all, "--json": &o.json,
+		"-q": &o.quiet, "--quiet": &o.quiet, "--version": &o.showVersion, "-h": &o.showHelp,
+		"--help": &o.showHelp, "-4": &o.family4, "-6": &o.family6}
+	set := func(name, value string) error {
+		var err error
+		switch valueOptions[name] {
+		case "ports":
+			o.ports = value
+			if value == "" {
+				return fmt.Errorf("argument -p/--ports: expected a port specification")
+			}
+		case "top":
+			o.topGiven = true
+			if o.top, err = strconv.Atoi(value); err != nil {
+				return fmt.Errorf("argument --top: invalid int value: %q", value)
+			}
+		case "timing":
+			if o.timing, err = strconv.Atoi(value); err != nil || o.timing < 0 || o.timing >= len(timings) {
+				return fmt.Errorf("argument -T: invalid choice: %q (choose from 0 to 5)", value)
+			}
+		case "timeout":
+			// !(x > 0) also rejects NaN
+			if o.timeout, err = strconv.ParseFloat(value, 64); err != nil || !(o.timeout > 0) || o.timeout > 3600 {
+				return fmt.Errorf("argument -t/--timeout: must be a number of seconds greater than zero: %q", value)
+			}
+		case "concurrency":
+			if o.concurrency, err = strconv.Atoi(value); err != nil || o.concurrency < 1 {
+				return fmt.Errorf("argument -c/--concurrency: must be a whole number greater than zero: %q", value)
+			}
+		case "output":
+			o.output = value
+		case "file":
+			o.targetFile = value
+		}
+		return nil
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			o.targets = append(o.targets, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			o.targets = append(o.targets, arg)
+			continue
+		}
+		if flag, ok := flags[arg]; ok {
+			*flag = true
+			continue
+		}
+		name, value, attached := arg, "", false
+		if strings.HasPrefix(arg, "--") {
+			name, value, attached = strings.Cut(arg, "=")
+		} else if _, ok := valueOptions[arg]; !ok && len(arg) > 2 {
+			name, value, attached = arg[:2], arg[2:], true // "-p80", "-p-", "-T4"
+		}
+		if _, ok := valueOptions[name]; !ok {
+			return nil, fmt.Errorf("unrecognized argument: %s", arg)
+		}
+		if !attached {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("argument %s: expected one argument", name)
+			}
+			i++
+			value = args[i]
+		}
+		if err := set(name, value); err != nil {
+			return nil, err
+		}
+	}
+	chosen := 0
+	for _, given := range []bool{o.ports != "", o.fast, o.topGiven} {
+		if given {
+			chosen++
+		}
+	}
+	switch {
+	case chosen > 1:
+		return nil, errors.New("-p, -F and --top cannot be combined")
+	case o.family4 && o.family6:
+		return nil, errors.New("-4 and -6 cannot be combined")
+	case o.vpn && o.quick:
+		return nil, errors.New("--vpn needs banners, so it cannot be combined with --quick")
+	}
+	if o.fast {
+		o.top = fastPorts
+	}
+	if o.family4 {
+		o.network = "ip4"
+	} else if o.family6 {
+		o.network = "ip6"
+	}
+	return o, nil
+}
+
+func isTerminal(stream io.Writer) bool {
+	file, ok := stream.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// useColor colors only a real terminal, and respects the NO_COLOR convention.
+func useColor(stream io.Writer) bool {
+	return isTerminal(stream) && os.Getenv("NO_COLOR") == ""
+}
+
+func logo(stream io.Writer) string {
+	title := "  TCP port scanner with SSH, TLS, VPN, web, hosting and CVE detection, version " + version
+	return paint(logoArt+"\n"+title, green, useColor(stream)) + "\n  " + notice + "\n"
+}
+
+// progress returns a counter on stderr for long scans, or nil when stderr is not a terminal.
+func progress(stderr io.Writer, total int) func(int) {
+	if !isTerminal(stderr) {
+		return nil
+	}
+	var lock sync.Mutex
+	last := time.Now()
+	return func(done int) {
+		lock.Lock()
+		defer lock.Unlock()
+		if done == total {
+			fmt.Fprint(stderr, "\r\033[K") // erase the counter
+		} else if time.Since(last) >= 500*time.Millisecond {
+			last = time.Now()
+			fmt.Fprintf(stderr, "\r  %d/%d ports (%d%%)", done, total, 100*done/total)
+		}
+	}
+}
+
+// detect runs every detection on the open ports.
+func detect(o *options, targets []Target, report *Report, timeout time.Duration) {
+	report.Findings = detectVPN(targets, report.Results, timeout, o.concurrency)
+	results := labelServices(report.Results, report.Findings)
+
+	var servers, sites []int
+	for index, result := range results {
+		if result.State != "open" {
+			continue
+		}
+		if strings.HasPrefix(result.Banner, "SSH-") {
+			servers = append(servers, index)
+		} else if strings.HasPrefix(result.Banner, "HTTP/") {
+			sites = append(sites, index)
+		}
+	}
+	audits := make([][]Note, len(servers))
+	pages := make([][]Note, len(sites))
+	limited(len(servers)+len(sites), o.concurrency, func(index int) {
+		if index < len(servers) {
+			result := results[servers[index]]
+			audits[index] = auditSSHServer(Target{result.Host, result.Address}, result.Port, timeout)
+			return
+		}
+		at := sites[index-len(servers)]
+		results[at].HTTP, pages[index-len(servers)] = inspectPage(results[at], timeout)
+	})
+	var extra []Note
+	for _, found := range append(audits, pages...) {
+		extra = append(extra, found...)
+	}
+	covered := map[portKey]bool{}
+	if !o.noLookup {
+		var known []Note
+		known, covered = findCVEs(results)
+		extra = append(extra, known...)
+	}
+	report.Results = results
+	report.Notes = collectNotes(results, report.Findings, extra, covered)
+
+	// Only hosts that answered are worth describing.
+	alive := map[string]bool{}
+	for _, result := range results {
+		if result.State == "open" {
+			alive[result.Address] = true
+		}
+	}
+	for _, finding := range report.Findings {
+		alive[finding.Address] = true
+	}
+	var answered []Target
+	for _, target := range targets {
+		if alive[target.Address] {
+			answered = append(answered, target)
+		}
+	}
+	report.Info = lookupHosts(answered, !o.noLookup)
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stdout, logo(stdout))
+		fmt.Fprint(stdout, quickStart)
+		return 0
+	}
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "%s\nwapper: error: %v\n", usage, err)
+		return 2
+	}
+	o, err := parseArgs(args)
+	if err != nil {
+		return fail(err)
+	}
+	if o.showHelp {
+		fmt.Fprint(stdout, help)
+		return 0
+	}
+	if o.showVersion {
+		fmt.Fprintln(stdout, "wapper "+version)
+		return 0
+	}
+	specs := o.targets
+	if o.targetFile != "" {
+		fromFile, err := readTargets(o.targetFile)
+		if err != nil {
+			var pathError *os.PathError
+			if errors.As(err, &pathError) {
+				err = pathError.Err
+			}
+			return fail(fmt.Errorf("cannot read %s: %v", o.targetFile, err))
+		}
+		specs = append(specs, fromFile...)
+	}
+	if len(specs) == 0 {
+		return fail(errors.New("no targets given"))
+	}
+	var ports []int
+	if o.ports != "" {
+		ports, err = parsePorts(o.ports)
+	} else {
+		ports, err = topPorts(o.top)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	targets, err := expandTargets(specs, o.network)
+	if err != nil {
+		return fail(err)
+	}
+	if o.vpn {
+		ports = append(ports, vpnTCPPorts...)
+		sort.Ints(ports)
+		unique := ports[:0]
+		for index, port := range ports {
+			if index == 0 || port != ports[index-1] {
+				unique = append(unique, port)
+			}
+		}
+		ports = unique
+	}
+	if o.timeout == 0 {
+		o.timeout = timings[o.timing].timeout
+	}
+	if o.concurrency == 0 {
+		o.concurrency = timings[o.timing].concurrency
+	}
+	o.concurrency = fileLimit(o.concurrency)
+	timeout := time.Duration(o.timeout * float64(time.Second))
+
+	// The logo goes to stderr so that piped and redirected reports stay clean.
+	if !o.quiet && isTerminal(stderr) {
+		fmt.Fprintln(stderr, logo(stderr))
+	}
+
+	started := time.Now()
+	report := Report{ShowAll: o.all}
+	if len(targets) > 1 && !o.noDiscovery {
+		up := discover(targets, timeout, o.concurrency)
+		report.Down, targets = len(targets)-len(up), up
+	}
+	scanOptions := ScanOptions{Timeout: timeout, Concurrency: o.concurrency, Banners: !o.quick}
+	if !o.quiet {
+		scanOptions.Progress = progress(stderr, len(targets)*len(ports))
+	}
+	report.Results = scan(targets, ports, scanOptions)
+	if !o.quick {
+		detect(o, targets, &report, timeout)
+	}
+	report.Elapsed = time.Since(started).Seconds()
+
+	var text string
+	if o.json {
+		text = renderJSON(report)
+	} else {
+		text = renderText(report, o.output == "" && useColor(stdout))
+	}
+	if o.output == "" {
+		fmt.Fprintln(stdout, text)
+		return 0
+	}
+	if err := os.WriteFile(o.output, []byte(text+"\n"), 0o644); err != nil {
+		var pathError *os.PathError
+		if errors.As(err, &pathError) {
+			err = pathError.Err
+		}
+		fmt.Fprintf(stderr, "wapper: cannot write %s: %v\n", o.output, err)
+		return 1
+	}
+	fmt.Fprintf(stderr, "wapper: report written to %s\n", o.output)
+	return 0
+}
+
+func main() {
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+	go func() {
+		<-interrupt
+		fmt.Fprintln(os.Stderr, "\nwapper: interrupted")
+		os.Exit(130)
+	}()
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
