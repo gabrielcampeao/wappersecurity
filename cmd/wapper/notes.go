@@ -121,7 +121,11 @@ func portNotes(result PortResult, now time.Time, versions bool) []Note {
 		}
 	}
 	if oldTLS[result.TLS] {
-		note("medium", "the best TLS version offered is the obsolete "+result.TLS)
+		severity := "medium"
+		if strings.HasPrefix(result.TLS, "SSL") {
+			severity = "high" // SSL 2.0 and 3.0 are broken, not just old (DROWN, POODLE)
+		}
+		note(severity, "the best TLS version offered is the obsolete "+result.TLS)
 	}
 	if cert := result.Cert; cert != nil {
 		if days := cert.daysLeft(now); days < 0 {

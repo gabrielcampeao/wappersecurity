@@ -32,7 +32,13 @@ func FuzzParseIKE(f *testing.F) {
 
 func FuzzParsePPTP(f *testing.F) {
 	f.Add(pptpReply("vendor", "host", 1))
-	f.Fuzz(func(t *testing.T, data []byte) { parsePPTP(data) })
+	f.Add(serverHello(0x0300))
+	f.Add([]byte{0x83, 0x38, 4, 0, 1, 0, 2})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		parsePPTP(data)
+		parseServerHello(data)
+		isSSL2ServerHello(data)
+	})
 }
 
 func FuzzText(f *testing.F) {

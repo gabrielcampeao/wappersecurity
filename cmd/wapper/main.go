@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	version   = "0.4.0"
+	version   = "0.4.1"
 	fastPorts = 20
 	logoArt   = `
  _      ______ _____  ____  ___  _____
@@ -215,7 +215,7 @@ func isTerminal(stream io.Writer) bool {
 
 // useColor colors only a real terminal, and respects the NO_COLOR convention.
 func useColor(stream io.Writer) bool {
-	return isTerminal(stream) && os.Getenv("NO_COLOR") == ""
+	return isTerminal(stream) && os.Getenv("NO_COLOR") == "" && enableColor(stream.(*os.File))
 }
 
 func logo(stream io.Writer) string {

@@ -120,7 +120,7 @@ When scanning localhost, the kernel can pick the scanned port as the source port
 
 ### TLS
 
-The scanner tries TLS on ports that normally carry it, on ports that stay silent, and on ports that answer a plain request with HTTP 400. The TLS configuration accepts any certificate, every cipher suite and versions back to TLS 1.0, because the scanner wants to observe the service and has no reason to trust it. Go has no SSL 3.0, so a server that speaks nothing newer is reported as open without TLS. Certificate fields are read by `cert.py`.
+The scanner tries TLS on ports that normally carry it, on ports that stay silent, and on ports that answer a plain request with HTTP 400. The TLS configuration accepts any certificate, every cipher suite and versions back to TLS 1.0, because the scanner wants to observe the service and has no reason to trust it. Go has no SSL 3.0 and no SSL 2.0. For servers stuck there, `legacy.go` sends a ClientHello by hand, in the SSL 3.0 record format and without extensions, and reads the version in the answer. A second probe sends an SSL 2.0 hello. Neither needs cryptography, since the version is known before any key is exchanged. They only run when the failed handshake looked like TLS or the port normally carries it, so a silent port costs no extra wait. Both were checked against OpenSSL 1.0.1e servers limited to SSL 3.0, TLS 1.0 and SSL 2.0. Certificate fields are read by `cert.py`.
 
 ### VPN probes
 
@@ -147,7 +147,7 @@ The test suite runs against real listeners on 127.0.0.1: one that speaks first, 
 
 Three things were checked by hand. The filtered state needs a host that drops packets, so it was tested against an unroutable address. The IKE, OpenVPN and PPTP probes were run against strongSwan 6.0, OpenVPN 2.6 and pptpd in containers, where strongSwan logged the IKEv2 request as a valid `IKE_SA_INIT` and completed the exchange. The colored output was checked in a pseudo terminal.
 
-The suite has 57 tests and five fuzz tests, and covers 92 percent of the statements. It runs with the race detector. The fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python, and it cross compiles for Linux, macOS, Windows and FreeBSD.
+The suite has 60 tests and five fuzz tests, and covers 92 percent of the statements. It runs with the race detector. The fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python. Every change runs the suite on Linux, macOS, Windows and FreeBSD. The Windows build has its own code for three things the other systems share: telling a refused connection from a filtered one, the ICMP ping, and switching the console to ANSI colors.
 
 ## Review notes for 0.3.0
 

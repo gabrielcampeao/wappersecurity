@@ -10,10 +10,18 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        go: ["1.21", "stable"]
+        include:
+          - { os: ubuntu-latest, go: "1.21" }
+          - { os: ubuntu-latest, go: stable }
+          - { os: macos-latest, go: stable }
+          - { os: windows-latest, go: stable }
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -22,9 +30,28 @@ jobs:
       - run: test -z "$(gofmt -l cmd)"
       - run: go vet ./cmd/...
       - run: go test -race ./cmd/...
-      - run: sh install.sh "$RUNNER_TEMP/bin" && "$RUNNER_TEMP/bin/wapper" 127.0.0.1 -F --quick
+      - name: Install and scan
+        run: |
+          sh install.sh "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/wapper" 127.0.0.1 -F --all
       - name: Build for every system a release ships
+        if: matrix.os == 'ubuntu-latest'
         run: |
           for target in linux/amd64 linux/arm64 linux/arm linux/386 darwin/amd64 darwin/arm64 windows/amd64 freebsd/amd64; do
             GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/wapper
           done
+
+  freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -y go
+          run: |
+            go version
+            go vet ./cmd/...
+            go test ./cmd/...
+            sh install.sh /tmp/bin
+            /tmp/bin/wapper 127.0.0.1 -F --all
