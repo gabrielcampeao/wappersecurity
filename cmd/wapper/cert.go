@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rsa"
 	"crypto/x509"
 	"time"
 )
@@ -15,6 +16,9 @@ type Certificate struct {
 	Expires    string   `json:"expires"` // ISO date, UTC
 	Names      []string `json:"names"`   // DNS names and IP addresses the certificate covers
 	SelfSigned bool     `json:"self_signed"`
+	KeyBits    int      `json:"key_bits"`      // size of an RSA key, zero for other key types
+	Signature  string   `json:"signature"`     // algorithm the issuer signed with
+	Mismatch   bool     `json:"name_mismatch"` // the certificate does not cover the name that was scanned
 }
 
 func (c *Certificate) daysLeft(now time.Time) int {
@@ -40,8 +44,13 @@ func firstName(common string, organization []string) string {
 	return ""
 }
 
-// describeCertificate reads a certificate the scanner has no reason to trust.
-func describeCertificate(cert *x509.Certificate) *Certificate {
+// describeCertificate reads a certificate the scanner has no reason to trust. `host` is
+// the name the user scanned, which the certificate is checked against.
+func describeCertificate(cert *x509.Certificate, host string) *Certificate {
+	bits := 0
+	if key, ok := cert.PublicKey.(*rsa.PublicKey); ok {
+		bits = key.N.BitLen()
+	}
 	names := []string{}
 	for _, name := range cert.DNSNames {
 		if name = safe(name, 100); name != "" {
@@ -60,5 +69,8 @@ func describeCertificate(cert *x509.Certificate) *Certificate {
 		Expires:    cert.NotAfter.UTC().Format("2006-01-02"),
 		Names:      names,
 		SelfSigned: bytes.Equal(cert.RawIssuer, cert.RawSubject),
+		KeyBits:    bits,
+		Signature:  cert.SignatureAlgorithm.String(),
+		Mismatch:   host != "" && cert.VerifyHostname(host) != nil,
 	}
 }

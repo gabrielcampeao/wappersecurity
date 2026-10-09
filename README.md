@@ -2,7 +2,7 @@
 
 wapper is a TCP port scanner written in Go for the reconnaissance phase of an authorized penetration test. It finds open ports on a host or a network range and then, without being asked, reads the banner of each service, audits SSH servers, reads TLS certificates, detects VPN services and names the hosting provider behind the address. A list of findings with a severity closes the report. It is one static binary built from the Go standard library alone, and it runs without root.
 
-This is version 0.4.1. nmap does far more, and the roadmap below lists what I plan to add next.
+This is version 0.5.0. nmap does far more, and the roadmap below lists what I plan to add next.
 
 ## Install
 
@@ -39,7 +39,7 @@ $ wapper
 |__/|__/\__,_/ .___/ .___/\___/_/
             /_/   /_/
 
-  TCP port scanner with SSH, TLS, VPN, web, hosting and CVE detection, version 0.4.1
+  TCP port scanner with SSH, TLS, VPN, web, hosting and CVE detection, version 0.5.0
   Scan only systems you own or have written permission to test.
 
 Commands:
@@ -54,17 +54,21 @@ Commands:
 SSH, TLS, VPN, web, hosting provider and CVE detection run on their own for every scan.
 ```
 
+Targets can be addresses, ranges such as `10.0.0.1-50`, CIDR blocks and host names, and `--exclude` leaves some of them out.
+
 Several options follow nmap, so they should feel familiar: `-p-` for all ports, `-F` for a fast scan, `-T0` to `-T5` for timing, `-iL` for a target file, `-Pn` to skip host discovery, `-4` and `-6` to pick the address family.
 
 All options:
 
 ```
 positional arguments:
-  targets               IP address, CIDR block or host name
+  targets               IP address, range such as 10.0.0.1-50, CIDR block or
+                        host name
 
 options:
   -h, --help            show this help message and exit
   -iL FILE              read targets from FILE
+  --exclude LIST        leave out these targets, separated by commas
   -4                    resolve host names to IPv4 only
   -6                    resolve host names to IPv6 only
   -p PORTS, --ports PORTS
@@ -79,6 +83,8 @@ options:
                         by -T)
   -c CONCURRENCY, --concurrency CONCURRENCY
                         simultaneous connections (default: 256, set by -T)
+  --retries N           ask silent ports again N times, to tell a lost packet
+                        from a firewall (default: 1, set by -T)
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,
@@ -90,7 +96,12 @@ options:
   --all                 also list closed and filtered ports
   --json                print the report as JSON
   -o FILE, --output FILE
-                        write the report to FILE
+                        write the report to FILE. A name that ends in .json or
+                        .html chooses that format
+  --diff FILE           compare with an earlier JSON report and list what
+                        changed
+  --fail-on SEVERITY    exit with 3 when a finding is at least this severe:
+                        high, medium, low or info
   -q, --quiet           do not print the logo
   --version             show the version and exit
 ```
@@ -108,13 +119,36 @@ The timing templates set the timeout and the number of simultaneous connections.
 
 During a long scan a counter on stderr shows how many ports are done. It appears only on a terminal, so piped and redirected reports stay clean.
 
+## Reports
+
+The report goes to the terminal as text. `-o` writes it to a file, and the name chooses the format: `report.json` for JSON, `report.html` for a page you can open in a browser and attach to a ticket. The HTML page is one file with no scripts and no links to other sites.
+
+### Comparing two scans
+
+Keep the JSON report of a scan and give it to the next one with `--diff`:
+
+```
+$ wapper 10.0.0.0/24 -o monday.json
+$ wapper 10.0.0.0/24 --diff monday.json
+...
+Changes since the earlier report: 2
+  closed      10.0.0.10 8080/tcp  was http, now the host does not answer
+  opened      10.0.0.40 5432/tcp  postgresql
+```
+
+The comparison lists ports that opened or closed, banners that changed, hosts that stopped answering, and findings that are new or resolved. It only speaks about ports the new scan looked at, so a narrower scan does not report everything else as closed.
+
+### In a pipeline
+
+`--fail-on` makes the exit code say what was found. `wapper 10.0.0.5 --fail-on high` exits with 3 when a finding is rated high, and with 0 otherwise. The severities are `high`, `medium`, `low` and `info`, and the code is set for the chosen one and everything above it.
+
 ## Examples
 
 This scan ran against scanme.nmap.org, a host the Nmap project keeps online so people can test scanners. Nothing besides the target and `-F` was asked for: the hosting provider, the page title and the SSH findings came on their own.
 
 ```
 $ wapper scanme.nmap.org -F
-wapper 0.4.1 scan report
+wapper 0.5.0 scan report
 
 Host: scanme.nmap.org (45.33.32.156)
   Network: LINODE (Linode)
@@ -139,7 +173,7 @@ This one ran with `--vpn` against a lab on my machine with strongSwan 6.0, OpenV
 
 ```
 $ wapper 127.0.0.1 -p 11943 --vpn
-wapper 0.4.1 scan report
+wapper 0.5.0 scan report
 
 Host: 127.0.0.1
 PORT   STATE     SERVICE  BANNER
@@ -170,7 +204,9 @@ A fixed pool of workers pulls ports from one shared queue, so memory use stays f
 
 The workers are goroutines, so a scan uses every core of the machine. On mine, all 65535 ports of localhost take 0.3 seconds with `-c 1000 --quick`.
 
-When you give two or more hosts, wapper first checks which of them are up and scans only those. A host counts as up when it answers a ping, or when it accepts or refuses a connection on port 22, 80, 443, 445 or 3389. On a lab network of 254 addresses with four hosts up, the default scan took 9.6 seconds with discovery and 188 seconds without it. A host behind a firewall that drops all of those probes looks down, so the report says how many hosts were skipped and `-Pn` scans them anyway. The ping needs no root. It works on Windows, on macOS and on Linux systems that allow unprivileged ICMP sockets. Elsewhere, FreeBSD included, the connections decide alone.
+When you give two or more hosts, wapper first checks which of them are up and scans only those. A host counts as up when it answers a ping, or when it accepts or refuses a connection on port 22, 80, 443, 445 or 3389. On a lab network of 254 addresses with four hosts up, the default scan took 9.6 seconds with discovery and 188 seconds without it. A port that gives no answer is asked once more before it is called filtered, because a packet lost on the way looks exactly like a firewall. That second try is skipped on a host where more than one port in five is silent, since that is a filter and asking again would only double the time. `--retries` changes the number of tries, and `-T4` and `-T5` turn them off.
+
+A host behind a firewall that drops all of those probes looks down, so the report says how many hosts were skipped and `-Pn` scans them anyway. The ping needs no root. It works on Windows, on macOS and on Linux systems that allow unprivileged ICMP sockets. Elsewhere, FreeBSD included, the connections decide alone.
 
 ## What runs on its own
 
@@ -182,7 +218,7 @@ Any port that answers with an SSH version string is treated as SSH, whatever its
 
 ### TLS certificates
 
-On every TLS port wapper reads the certificate: the name it was issued to, the issuer, the expiry date and the other names it covers. Those names often reveal more host names of the same organization. An expired certificate, one that expires within 30 days, a self-signed one and a server whose best protocol is older than TLS 1.2 each become a finding.
+On every TLS port wapper reads the certificate: the name it was issued to, the issuer, the expiry date and the other names it covers. Those names often reveal more host names of the same organization. An expired certificate, one that expires within 30 days, a self-signed one and a server whose best protocol is older than TLS 1.2 each become a finding. So do an RSA key shorter than 2048 bits, a signature made with SHA-1 or MD5, and a certificate that does not cover the host name you scanned.
 
 ### Hosting provider
 
@@ -220,6 +256,21 @@ A gateway that accepts IKEv1 and any PPTP server also become findings.
 
 I checked the IPsec, OpenVPN and PPTP probes against real servers. The SSTP and portal checks follow public documentation of those products and so far have run only against simulated servers in the tests, so treat a match from them as a lead to confirm by hand.
 
+## What wapper does on your machine and on the network
+
+A security tool runs with your access against systems you are responsible for, so it should be easy to check what it does.
+
+* It connects to the targets you give it, and to nothing else, when you pass `--no-lookup`.
+* Without that option it also asks two public services: rdap.org for the owner of an address and cvedb.shodan.io for the CVEs of a version. The first receives the address, the second a product name and a version.
+* It sends no usage data and checks for no updates.
+* It writes one file, the report you name with `-o`, and reads the files you name with `-iL` and `--diff`.
+* It starts no other program.
+* It is built from the Go standard library alone. `go.mod` lists no dependency.
+
+Tests in `audit_test.go` hold the code to this. They fail when a source file names a host other than those two, contains an IP address outside the reserved ranges, imports the packages that run programs or load code, writes a file anywhere else, or when `go.mod` gains a dependency. I also traced the binary with strace during a scan: with `--no-lookup` it reached only the target, and with lookups on it reached the local DNS resolver and the two addresses of cvedb.shodan.io besides. It opened no file for writing and started no process.
+
+The workflows pin every action to a commit, and each change is checked with govulncheck. Every release comes with `SHA256SUMS`.
+
 ## Limits
 
 * Connect scans complete the TCP handshake, so they show up in the logs of the target. The detection adds more requests on top: UDP probes, an SSH handshake and several HTTPS requests per TLS port. Use `--quick` when you need to stay quiet. There is no SYN scan and no general UDP port scan yet.
@@ -237,8 +288,8 @@ I checked the IPsec, OpenVPN and PPTP probes against real servers. The SSTP and 
 1. UDP port scanning
 2. SYN scanning for users who run as root
 3. Version fingerprints for more services
-4. An HTML report and a comparison between two scans
-5. The affected version ranges of each CVE, to say which ones a patch release already fixed
+4. The affected version ranges of each CVE, to say which ones a patch release already fixed
+5. Resuming a scan that was interrupted
 
 ## Tests
 

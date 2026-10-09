@@ -64,12 +64,21 @@ func FuzzText(f *testing.F) {
 func FuzzJSONAnswers(f *testing.F) {
 	f.Add([]byte(`{"name": "NET", "entities": [{"roles": ["registrant"], "vcardArray": ["vcard", [["fn", {}, "text", "Owner"]]]}]}`))
 	f.Add([]byte(`{"total": 3, "cves": [{"cve_id": "CVE-2020-12345", "cvss": "9.8"}]}`))
+	f.Add([]byte(`{"scanner": "wapper", "hosts": [{"address": "10.0.0.1", "ports": [{"port": 22, "state": "open", "banner": "x"}], "findings": [{"where": "22/tcp", "text": "t"}]}]}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var document map[string]any
 		if json.Unmarshal(data, &document) != nil {
 			return
 		}
 		parseRDAP(document)
+		// A report file given to --diff is read the same way, and may be anything.
+		var old jsonReport
+		if json.Unmarshal(data, &old) == nil {
+			current := Report{Results: []PortResult{openPort(22, "ssh")}, Notes: []Note{}, Compared: true}
+			current.Changes = compareReports(&old, current)
+			renderHTML(current)
+			renderText(current, false)
+		}
 		if summary := summarize(document, document, document); summary != nil {
 			describeCVE("X", "1", summary)
 		}

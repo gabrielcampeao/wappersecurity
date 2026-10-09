@@ -11,6 +11,7 @@ import (
 
 const (
 	expiryWarningDays = 30
+	minRSABits        = 2048
 	backportCaveat    = "distributions often patch without changing the version, so confirm it"
 )
 
@@ -135,6 +136,15 @@ func portNotes(result PortResult, now time.Time, versions bool) []Note {
 		}
 		if cert.SelfSigned {
 			note("low", "TLS certificate is self-signed")
+		}
+		if cert.Mismatch {
+			note("low", "TLS certificate does not cover the name "+result.Host)
+		}
+		if cert.KeyBits > 0 && cert.KeyBits < minRSABits {
+			note("medium", fmt.Sprintf("TLS certificate has an RSA key of only %d bits", cert.KeyBits))
+		}
+		if strings.Contains(cert.Signature, "SHA1") || strings.Contains(cert.Signature, "MD5") {
+			note("medium", "TLS certificate is signed with the broken "+cert.Signature)
 		}
 	}
 	return notes

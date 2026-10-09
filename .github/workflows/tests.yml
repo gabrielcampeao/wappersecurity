@@ -23,8 +23,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ matrix.go }}
       - run: test -z "$(gofmt -l cmd)"
@@ -34,6 +34,9 @@ jobs:
         run: |
           sh install.sh "$RUNNER_TEMP/bin"
           "$RUNNER_TEMP/bin/wapper" 127.0.0.1 -F --all
+      - name: Check the Go version and the code for known vulnerabilities
+        if: matrix.os == 'ubuntu-latest' && matrix.go == 'stable'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./cmd/...
       - name: Build for every system a release ships
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -44,8 +47,8 @@ jobs:
   freebsd:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: vmactions/freebsd-vm@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1
         with:
           usesh: true
           prepare: pkg install -y go

@@ -99,7 +99,54 @@ func networkHosts(prefix netip.Prefix) []netip.Addr {
 	}
 }
 
-// expandTargets expands IP addresses, CIDR blocks and host names into scan targets.
+// addressRange expands "10.0.0.1-50" and "10.0.0.1-10.0.0.50", as nmap writes ranges.
+// ok is false when the text is not a range, so that a host name with a dash stays a name.
+func addressRange(spec string) (hosts []netip.Addr, ok bool, err error) {
+	first, last, dash := strings.Cut(spec, "-")
+	start, parseError := netip.ParseAddr(first)
+	if !dash || parseError != nil || !start.Is4() {
+		return nil, false, nil
+	}
+	end, parseError := netip.ParseAddr(last)
+	if parseError != nil {
+		octet, numberError := strconv.Atoi(last)
+		if numberError != nil || octet < 0 || octet > 255 {
+			return nil, true, fmt.Errorf("invalid address range: %q", spec)
+		}
+		bytes := start.As4()
+		bytes[3] = byte(octet)
+		end = netip.AddrFrom4(bytes)
+	}
+	if !end.Is4() || end.Less(start) {
+		return nil, true, fmt.Errorf("invalid address range: %q", spec)
+	}
+	for address := start; ; address = address.Next() {
+		if len(hosts) >= maxHosts {
+			return nil, true, fmt.Errorf("%s has more than %d addresses", spec, maxHosts)
+		}
+		hosts = append(hosts, address)
+		if address == end {
+			return hosts, true, nil
+		}
+	}
+}
+
+// excludeTargets drops the targets whose address is in the excluded list.
+func excludeTargets(targets, excluded []Target) []Target {
+	skip := map[string]bool{}
+	for _, target := range excluded {
+		skip[target.Address] = true
+	}
+	var kept []Target
+	for _, target := range targets {
+		if !skip[target.Address] {
+			kept = append(kept, target)
+		}
+	}
+	return kept
+}
+
+// expandTargets expands IP addresses, ranges, CIDR blocks and host names into scan targets.
 func expandTargets(specs []string, network string) ([]Target, error) {
 	var targets []Target
 	seen := map[string]bool{}
@@ -112,6 +159,15 @@ func expandTargets(specs []string, network string) ([]Target, error) {
 	for _, spec := range specs {
 		if address, err := netip.ParseAddr(spec); err == nil {
 			add(address.String(), address.String())
+			continue
+		}
+		if hosts, isRange, err := addressRange(spec); isRange {
+			if err != nil {
+				return nil, err
+			}
+			for _, host := range hosts {
+				add(host.String(), host.String())
+			}
 			continue
 		}
 		prefix, err := netip.ParsePrefix(spec)
