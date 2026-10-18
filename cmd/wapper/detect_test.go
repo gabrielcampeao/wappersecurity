@@ -118,9 +118,13 @@ func TestHandMadeHellos(t *testing.T) {
 }
 
 func TestServersStuckOnOldSSLAreNamed(t *testing.T) {
+	// Like a real server, this one answers a TLS record and nothing else. Answering the
+	// plain text probe too would hand the scan random bytes that can pass for a banner.
 	ssl3 := serve(t, func(conn net.Conn) {
-		conn.Read(make([]byte, 1024))
-		conn.Write(serverHello(0x0300))
+		hello := make([]byte, 1024)
+		if n, _ := conn.Read(hello); n > 0 && hello[0] == 22 {
+			conn.Write(serverHello(0x0300))
+		}
 	})
 	ssl2 := serve(t, func(conn net.Conn) {
 		hello := make([]byte, 1024)
