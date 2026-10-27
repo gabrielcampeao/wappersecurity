@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -174,7 +176,7 @@ func TestCompareReports(t *testing.T) {
 	equal(t, got, []string{"closed 10.0.0.9 22/tcp was ssh, now the host does not answer",
 		"resolved 10.0.0.9 22/tcp not scanned this time"})
 	gone.Ports = []int{443}
-	equal(t, len(compareReports(old, gone)), 1) // only the finding, port 22 was not in this scan
+	equal(t, len(compareReports(old, gone)), 0) // port 22 was not in this scan, so neither it nor its finding
 }
 
 func TestReadReportRejectsOtherFiles(t *testing.T) {
@@ -316,4 +318,121 @@ func TestExcludeRetriesAndBadValues(t *testing.T) {
 	equal(t, err, nil)
 	equal(t, o.retries, -1)
 	equal(t, [2]int{timings[3].retries, timings[5].retries}, [2]int{1, 0})
+}
+
+// Regression tests for the findings of the code review.
+
+func TestNothingIsWrittenToPrinterPorts(t *testing.T) {
+	for port := 9100; port <= 9107; port++ {
+		equal(t, rawPrint(port), true)
+	}
+	equal(t, rawPrint(9099) || rawPrint(9108) || rawPrint(80), false)
+	listener, err := net.Listen("tcp", "127.0.0.1:9100")
+	if err != nil {
+		t.Skip("port 9100 is in use here")
+	}
+	var written atomic.Int64
+	accept(t, listener, func(conn net.Conn) {
+		conn.SetDeadline(time.Now().Add(second))
+		n, _ := conn.Read(make([]byte, 4096))
+		written.Add(int64(n))
+	})
+	noThirdParties(t)
+	code, out, _ := cli(t, "127.0.0.1", "-p", "9100", "--no-lookup", "-t", "0.3")
+	equal(t, code, 0)
+	has(t, out, "9100   open      jetdirect")
+	time.Sleep(1500 * time.Millisecond)
+	if n := written.Load(); n > 0 {
+		t.Fatalf("%d bytes were written to a printer port", n)
+	}
+}
+
+func TestNarrowScanDoesNotResolveWhatItDidNotLookAt(t *testing.T) {
+	old := oldReport(t, `{"scanner":"wapper","hosts":[{"host":"10.0.0.1","address":"10.0.0.1",
+	 "ports":[{"port":23,"state":"open","service":"telnet"}],
+	 "findings":[{"severity":"high","where":"23/tcp","text":"Telnet"},{"severity":"medium","where":"500/udp","text":"IKEv1"}]}]}`)
+	narrow := Report{Ports: []int{22}, Notes: []Note{},
+		Results: []PortResult{{Host: "10.0.0.1", Address: "10.0.0.1", Port: 22, State: "closed"}}}
+	equal(t, compareReports(old, narrow), []Change{{"resolved", "10.0.0.1", "500/udp", "IKEv1"}})
+	down := Report{Ports: []int{23}, Notes: []Note{}, Skipped: map[string]bool{"10.0.0.1": true}}
+	equal(t, len(compareReports(old, down)), 3) // the port closed and both findings went with the host
+}
+
+func TestRefusedIKEv1IsNotCalledAccepted(t *testing.T) {
+	refuse := func(probe []byte) []byte { // an Informational exchange with NO-PROPOSAL-CHOSEN
+		return ikeHeader(probe[:8], 11, 0x10, 5, 0, ikePayload(0, join(be32(1), []byte{1, 0}, be16(14))))
+	}
+	both := serveUDP(t, func(probe []byte) []byte {
+		if probe[17] == 0x10 {
+			return refuse(probe)
+		}
+		return ikeReply(probe[:8], 2, nil)
+	})
+	equal(t, detectIKE(localhost, both, second).Name, "IPsec IKEv2")
+	only := serveUDP(t, func(probe []byte) []byte {
+		if probe[17] == 0x10 {
+			return refuse(probe)
+		}
+		return nil
+	})
+	finding := detectIKE(localhost, only, second)
+	equal(t, finding.Name, "IPsec IKE")
+	equal(t, len(vpnNotes(*finding)), 0)
+}
+
+func TestCatchAllServerIsNotSSTPAndAddressesNeedNoHSTS(t *testing.T) {
+	result, findings := scanTLS(t, map[string]string{"": "hello"}, "catch-all")
+	equal(t, len(findings), 0)
+	_, notes := inspectPage(result, second)
+	equal(t, len(notes), 0)
+	result.Host = "gw.example"
+	_, notes = inspectPage(result, second)
+	equal(t, len(notes), 1)
+}
+
+func TestIvantiVersionIsCut(t *testing.T) {
+	_, findings := scanTLS(t, map[string]string{"GET /dana-na/auth": "DSSIGNIN",
+		"GET " + ivantiVersionPath: `<PARAM NAME="ProductVersion" VALUE="` + strings.Repeat("9", 5000) + `">`}, "x")
+	equal(t, len(findings[0].Detail), len("version: ")+40)
+}
+
+func TestFewPortsAreRetried(t *testing.T) {
+	port := closedPort(t)
+	results := []PortResult{{Host: "127.0.0.1", Address: "127.0.0.1", Port: port, State: "filtered"}}
+	again := retryFiltered(results, nil, ScanOptions{Timeout: second, Concurrency: 4}, 1)
+	equal(t, again[0].State, "closed")
+}
+
+func TestReviewedArgumentsAndLimits(t *testing.T) {
+	for _, args := range [][]string{{"h", "--quick", "--fail-on", "high"}, {"h", "-t", "1e-10"}, {"h", "-c", "65536"}} {
+		if _, err := parseArgs(args); err == nil {
+			t.Fatalf("%v was accepted", args)
+		}
+	}
+	o, err := parseArgs([]string{"h", "-o=r.json", "-p=80"})
+	equal(t, err, nil)
+	equal(t, [2]string{o.output, o.ports}, [2]string{"r.json", "80"})
+
+	var specs []string
+	for i := 0; i < 250; i++ {
+		specs = append(specs, "10."+itoa(i)+".0.0/16")
+	}
+	started := time.Now()
+	if _, err := expandTargets(specs, "ip"); err == nil || time.Since(started) > second {
+		t.Fatalf("a list of large networks was expanded: %v", err)
+	}
+	code, _, errors := cli(t, "10.0.0.0/23", "-p-", "-Pn", "--quick")
+	equal(t, code, 2)
+	has(t, errors, "scan fewer hosts or ports")
+
+	path := filepath.Join(t.TempDir(), "r.json")
+	cli(t, "127.0.0.1", "-p", itoa(closedPort(t)), "--quick", "-o", path)
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("the report is readable by others: %v", info.Mode())
+	}
+}
+
+func TestNoLookupSkipsReverseDNS(t *testing.T) {
+	stub(t, &reverseDNS, func(string) string { t.Error("reverse DNS was asked"); return "x" })
+	equal(t, lookupHosts([]Target{localhost}, false)["127.0.0.1"], HostInfo{})
 }

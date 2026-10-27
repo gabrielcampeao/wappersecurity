@@ -332,7 +332,7 @@ func TestWebPortals(t *testing.T) {
 	}, "testd")
 	equal(t, [2]string{findings[0].Name, findings[0].Detail}, [2]string{"Ivanti Connect Secure (Pulse)", "version: 22.7.2.3191"})
 
-	_, findings = scanTLS(t, map[string]string{"SSTP_DUPLEX_POST /sra_{BA195980": ""}, "Microsoft-HTTPAPI/2.0")
+	_, findings = scanTLS(t, map[string]string{"SSTP_DUPLEX_POST /sra_{BA195980": ""}, "Microsoft-HTTPAPI/2.0\r\nContent-Length: 18446744073709551615")
 	equal(t, [2]string{findings[0].Name, findings[0].Detail}, [2]string{"SSTP", "server: Microsoft-HTTPAPI/2.0"})
 
 	_, findings = scanTLS(t, map[string]string{"HEAD / ": ""}, "OpenVPN-AS")
@@ -345,7 +345,7 @@ func TestLabelServices(t *testing.T) {
 	labelled := labelServices(results, tcp)
 	equal(t, [2]string{labelled[0].Service, labelled[1].Service}, [2]string{"openvpn", "http"})
 	udp := []VpnFinding{{"gw", "10.0.0.1", 1, "udp", "IPsec IKEv2", ""}}
-	equal(t, labelServices(results, udp)[0].Service, "unknown")
+	equal(t, labelServices([]PortResult{openPort(1, "unknown")}, udp)[0].Service, "unknown")
 }
 
 // Hosting
@@ -392,14 +392,14 @@ func TestPrivateAddressesNeverReachTheRegistry(t *testing.T) {
 	stub(t, &reverseDNS, func(string) string { return "host.linode.com" })
 	for _, address := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "172.31.77.10", "169.254.1.1",
 		"100.64.0.1", "192.0.2.1", "fe80::1%eth0", "::1", "fd00::1", "2001:db8::1", "not an address"} {
-		if info := describeHost(address, true); info.Network != "" {
+		if info := describeHost(address, true, true); info.Network != "" {
 			t.Errorf("%s was sent to the registry", address)
 		}
 	}
-	equal(t, describeHost("8.8.8.8", false).Network, "")
+	equal(t, describeHost("8.8.8.8", true, false).Network, "")
 	equal(t, asked, 0)
-	equal(t, describeHost("8.8.8.8", true), HostInfo{"host.linode.com", "NET", "Akamai Linode (cloud/VPS)"})
-	equal(t, describeHost("2600:3c01::1", true).Network, "NET")
+	equal(t, describeHost("8.8.8.8", true, true), HostInfo{"host.linode.com", "NET", "Akamai Linode (cloud/VPS)"})
+	equal(t, describeHost("2600:3c01::1", true, true).Network, "NET")
 }
 
 func jsonServer(t *testing.T, status int, body string) string {

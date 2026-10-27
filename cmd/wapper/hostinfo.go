@@ -187,8 +187,11 @@ var rdapNetwork = func(address string) string {
 	return parseRDAP(document)
 }
 
-func describeHost(address string, online bool) HostInfo {
-	info := HostInfo{RDNS: reverseDNS(address)}
+func describeHost(address string, reverse, online bool) HostInfo {
+	var info HostInfo
+	if reverse {
+		info.RDNS = reverseDNS(address)
+	}
 	if online && isPublic(address) {
 		info.Network = rdapNetwork(address)
 	}
@@ -196,11 +199,12 @@ func describeHost(address string, online bool) HostInfo {
 	return info
 }
 
-// lookupHosts describes every target. `online` allows the registry query, which a third party sees.
+// lookupHosts describes every target. `online` allows the reverse DNS and registry queries,
+// which the name servers of the target's network and the registry see.
 func lookupHosts(targets []Target, online bool) map[string]HostInfo {
 	found := make([]HostInfo, len(targets))
 	limited(len(targets), 32, func(index int) {
-		found[index] = describeHost(targets[index].Address, online && index < maxRDAPHosts)
+		found[index] = describeHost(targets[index].Address, online, online && index < maxRDAPHosts)
 	})
 	info := map[string]HostInfo{}
 	for index, target := range targets {

@@ -17,7 +17,9 @@ In scope:
 * SSH audit of the algorithms offered before authentication
 * TLS certificate names, issuer and expiry
 * Hosting provider from reverse DNS and the address registry
-* Web page title, redirect and transport security
+* Web page title, redirect, transport security, security headers and cookie flags
+* Files served by mistake, such as `/.git/` and `/.env`
+* Services that answer without authentication: Redis, memcached, Elasticsearch, Docker, CouchDB, etcd and anonymous FTP
 * Known flaws of the versions that banners name
 * Host discovery before a scan of two or more hosts
 * Findings with a severity, drawn from all of the above
@@ -43,6 +45,7 @@ Everything lives in `cmd/wapper`, as one Go package.
 * `ssh.go` reads the algorithm offer of an SSH server and judges it.
 * `hostinfo.go` looks up the reverse DNS name and the registered network, and names the provider.
 * `web.go` requests the front page of web servers and summarizes the answer.
+* `checks.go` asks services whether they let anyone in and web servers for files served by mistake.
 * `cve.go` maps banners to product names and asks the CVE database about each version.
 * `notes.go` turns what the other modules observed into findings with a severity.
 * `report.go` renders results as text or JSON, and `html.go` as an HTML page.

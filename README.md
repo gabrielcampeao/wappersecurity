@@ -91,8 +91,8 @@ options:
                         web, hosting or CVE detection
   -Pn                   scan every host, also those that look down (discovery
                         runs for two or more hosts)
-  --no-lookup           send nothing to third parties: no address registry
-                        (RDAP) and no CVE database
+  --no-lookup           send nothing to third parties: no reverse DNS, no
+                        address registry (RDAP) and no CVE database
   --all                 also list closed and filtered ports
   --json                print the report as JSON
   -o FILE, --output FILE
@@ -121,7 +121,7 @@ During a long scan a counter on stderr shows how many ports are done. It appears
 
 ## Reports
 
-The report goes to the terminal as text. `-o` writes it to a file, and the name chooses the format: `report.json` for JSON, `report.html` for a page you can open in a browser and attach to a ticket. The HTML page is one file with no scripts and no links to other sites.
+The report goes to the terminal as text. `-o` writes it to a file, and the name chooses the format: `report.json` for JSON, `report.html` for a page you can open in a browser and attach to a ticket. The HTML page is one file with no scripts and no links to other sites. A new report file can be read only by you (mode 0600), since it lists the weak points of a network.
 
 ### Comparing two scans
 
@@ -200,11 +200,13 @@ On an open port, wapper waits half a second for the service to speak first, whic
 
 Some servers speak only SSL 3.0 or SSL 2.0, which no current TLS library accepts. When a handshake fails on a port that does look like TLS, wapper sends a hello by hand and reads which version the server answers with. Such a port is reported as `SSLv3` or `SSLv2` with a finding rated high.
 
-A fixed pool of workers pulls ports from one shared queue, so memory use stays flat even on a scan of all 65535 ports.
+A fixed pool of workers pulls ports from one shared queue, so the number of open connections never passes `--concurrency`. Every port checked stays in memory for the report, about 130 bytes each, so one run checks at most 16.7 million ports (a full scan of a /24, about 2 GB). Split a larger job into several runs.
+
+Ports 9100 to 9107 are only checked for being open. Printers print whatever arrives there, so wapper sends them nothing.
 
 The workers are goroutines, so a scan uses every core of the machine. On mine, all 65535 ports of localhost take 0.3 seconds with `-c 1000 --quick`.
 
-When you give two or more hosts, wapper first checks which of them are up and scans only those. A host counts as up when it answers a ping, or when it accepts or refuses a connection on port 22, 80, 443, 445 or 3389. On a lab network of 254 addresses with four hosts up, the default scan took 9.6 seconds with discovery and 188 seconds without it. A port that gives no answer is asked once more before it is called filtered, because a packet lost on the way looks exactly like a firewall. That second try is skipped on a host where more than one port in five is silent, since that is a filter and asking again would only double the time. `--retries` changes the number of tries, and `-T4` and `-T5` turn them off.
+When you give two or more hosts, wapper first checks which of them are up and scans only those. A host counts as up when it answers a ping, or when it accepts or refuses a connection on port 22, 80, 443, 445 or 3389. On a lab network of 254 addresses with four hosts up, the default scan took 9.6 seconds with discovery and 188 seconds without it. A port that gives no answer is asked once more before it is called filtered, because a packet lost on the way looks exactly like a firewall. That second try is skipped on a host where more than one port in five is silent, since that is a filter and asking again would only double the time. A scan of fewer than five ports is always asked again, because there is no share to judge by. `--retries` changes the number of tries, and `-T4` and `-T5` turn them off.
 
 A host behind a firewall that drops all of those probes looks down, so the report says how many hosts were skipped and `-Pn` scans them anyway. The ping needs no root. It works on Windows, on macOS and on Linux systems that allow unprivileged ICMP sockets. Elsewhere, FreeBSD included, the connections decide alone.
 
@@ -224,11 +226,15 @@ On every TLS port wapper reads the certificate: the name it was issued to, the i
 
 For every host that answered, wapper looks up the reverse DNS name and asks the public address registry (RDAP, through rdap.org) which network the address belongs to. From both it names the provider when it knows it: AWS, Google Cloud, Azure, DigitalOcean, Linode, Vultr, Hetzner, OVHcloud, Contabo, Oracle Cloud and others are reported as cloud/VPS, and Cloudflare, CloudFront, Fastly, Akamai and Imperva as CDN. A CDN in the report means the open ports belong to the CDN and the real server is somewhere else.
 
-The registry query reveals the address you are looking at to a third party. `--no-lookup` turns it off, together with the CVE query described below. Private addresses are never sent. Only the first 16 hosts of a run are looked up, because rdap.org limits anonymous clients.
+The registry query reveals the address you are looking at to a third party, and the reverse DNS query can reach the name servers of the network you are scanning. `--no-lookup` turns both off, together with the CVE query described below. Private addresses are never sent. Only the first 16 hosts of a run are looked up, because rdap.org limits anonymous clients.
 
 ### Web servers
 
-For every port that answers HTTP, wapper requests the front page and reports its title, where it redirects to and the `X-Powered-By` header. An HTTPS server that sends no `Strict-Transport-Security` header becomes a finding.
+For every port that answers HTTP, wapper requests the front page and reports its title, where it redirects to and the `X-Powered-By` header. An HTTPS server that sends no `Strict-Transport-Security` header becomes a finding, when you scanned it by name.
+
+A page that a browser renders is also judged by its headers. Missing `Content-Security-Policy`, `X-Frame-Options` and `X-Content-Type-Options` are listed in one finding of severity info. Cookies set without `HttpOnly`, or without `Secure` over HTTPS, become a low finding, and so does a directory listing.
+
+wapper then asks the server for five files that are served by mistake more often than any other: `/.git/HEAD`, `/.env`, `/server-status`, `/phpinfo.php` and `/.DS_Store`. A file counts only when the answer is HTTP 200 and carries text that belongs to that file, because many servers answer 200 with an error page for any path. An exposed Git repository or `.env` file is a high finding.
 
 ### Known vulnerabilities
 
@@ -241,6 +247,10 @@ Read these findings as leads. Distributions patch old versions without changing 
 ### Exposed services
 
 Open ports of services that should not face an untrusted network become findings: Telnet, FTP, the r-services, a Docker API without TLS, and databases and caches such as Redis, MongoDB, Elasticsearch and memcached. These come from the port number, so read them as a prompt to check.
+
+Where the service can answer the question itself, wapper asks it. Redis gets a `PING`, memcached a `version`, and Elasticsearch, the Docker API, CouchDB and etcd one GET request. A service that answers without asking for a password becomes a high finding that replaces the guess. One that asks for authentication becomes a low finding instead. An FTP server is tried with the public account `anonymous`, and letting it in is a medium finding.
+
+These checks only read. wapper never tries a guessed password, never writes data and never changes a setting. `--quick` turns them off with all other detection.
 
 ### VPN services
 
@@ -262,6 +272,7 @@ A security tool runs with your access against systems you are responsible for, s
 
 * It connects to the targets you give it, and to nothing else, when you pass `--no-lookup`.
 * Without that option it also asks two public services: rdap.org for the owner of an address and cvedb.shodan.io for the CVEs of a version. The first receives the address, the second a product name and a version.
+* What it sends to a target only reads: connections, handshakes, GET requests, a Redis `PING`, a memcached `version` and an FTP login as `anonymous`. It never guesses a password and never writes to a service. Printer ports 9100 to 9107 receive nothing.
 * It sends no usage data and checks for no updates.
 * It writes one file, the report you name with `-o`, and reads the files you name with `-iL` and `--diff`.
 * It starts no other program.
