@@ -33,11 +33,13 @@ def top_ports(count: int) -> list[int]:
     return sorted(list(COMMON_PORTS)[:count])
 
 
-def identify(port: int, banner: str = "") -> str:
+def identify(port: int, banner: str = "", tls: str = "") -> str:
     """Name the service on a port, trusting an SSH banner over the port number."""
     if banner.startswith("SSH-"):
         return "ssh"
     name = COMMON_PORTS.get(port)
     if name:
         return name
-    return "http" if banner.startswith("HTTP/") else "unknown"
+    if banner.startswith("HTTP/"):
+        return "https" if tls else "http"
+    return "unknown"
