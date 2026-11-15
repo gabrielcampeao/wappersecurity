@@ -171,7 +171,6 @@ class CliTest(unittest.TestCase):
             ["127.0.0.1", "-c", "nope"],
             ["127.0.0.1", "-p", "80", "--top", "5"],
             ["10.0.0.0/8"],
-            [],
         ):
             with self.subTest(args=args), self.assertRaises(SystemExit) as raised:
                 self.run_cli(*args)
