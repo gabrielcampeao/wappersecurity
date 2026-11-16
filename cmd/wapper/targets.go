@@ -157,6 +157,9 @@ func expandTargets(specs []string, network string) ([]Target, error) {
 		}
 	}
 	for _, spec := range specs {
+		if len(targets) > maxHosts { // checked per item, so a long list cannot fill the memory
+			return nil, fmt.Errorf("more than %d hosts requested", maxHosts)
+		}
 		if address, err := netip.ParseAddr(spec); err == nil {
 			add(address.String(), address.String())
 			continue

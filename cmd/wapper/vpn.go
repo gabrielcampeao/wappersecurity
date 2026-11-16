@@ -75,6 +75,8 @@ var (
 	okStatus      = regexp.MustCompile(`^HTTP/1\.[01] 200\b`)
 	ivantiVersion = regexp.MustCompile(`ProductVersion"\s+VALUE="([\w.]+)"`)
 	serverHeader  = regexp.MustCompile(`(?im)^Server:\s*(.+?)\s*$`)
+	// An SSTP server answers with the same impossible length the request carries.
+	sstpLength = regexp.MustCompile(`(?im)^Content-Length:[ \t]*18446744073709551615[ \t]*\r?$`)
 )
 
 // VpnFinding is one VPN service found on a host.
@@ -253,6 +255,7 @@ func detectIKE(target Target, port int, timeout time.Duration) *VpnFinding {
 		major   int
 		vendors []string
 		ok      bool
+		refused bool // answered with an Informational exchange, which carries an error
 	}
 	ask := func(probe func([]byte) []byte, out chan<- answer) {
 		spi := random(8)
@@ -261,26 +264,28 @@ func detectIKE(target Target, port int, timeout time.Duration) *VpnFinding {
 			reply = reply[4:]
 		}
 		major, vendors, ok := parseIKE(reply, spi)
-		out <- answer{major, vendors, ok}
+		out <- answer{major, vendors, ok, ok && major == 1 && reply[18] == 5}
 	}
 	// Both versions are asked at once, so a host without IKE costs one timeout and not two.
 	v2, v1 := make(chan answer, 1), make(chan answer, 1)
 	go ask(ikeV2Probe, v2)
 	go ask(ikeV1Probe, v1)
 	versions := map[int]bool{}
+	answered := false
 	var vendors []string
 	for _, found := range []answer{<-v2, <-v1} {
 		if !found.ok {
 			continue
 		}
-		versions[found.major] = true
+		answered = true
+		versions[found.major] = !found.refused
 		for _, name := range found.vendors {
 			if !contains(vendors, name) {
 				vendors = append(vendors, name)
 			}
 		}
 	}
-	if len(versions) == 0 {
+	if !answered {
 		return nil
 	}
 	var names []string
@@ -292,6 +297,9 @@ func detectIKE(target Target, port int, timeout time.Duration) *VpnFinding {
 	detail := ""
 	if len(vendors) > 0 {
 		detail = "vendor: " + strings.Join(vendors, ", ")
+	}
+	if len(names) == 0 { // only a refusal of version 1 came back: IKE is there, version 1 is not
+		names = []string{"IKE"}
 	}
 	return &VpnFinding{target.Name, target.Address, port, "udp", "IPsec " + strings.Join(names, " and "), detail}
 }
@@ -406,13 +414,13 @@ func detectWebVPN(target Target, port int, banner string, timeout time.Duration)
 		if strings.Contains(portal.name, "Ivanti") {
 			page := httpsExchange(target, port, getRequest(target, ivantiVersionPath), timeout)
 			if found := ivantiVersion.FindStringSubmatch(page); found != nil && okStatus.MatchString(page) {
-				detail = "version: " + found[1]
+				detail = "version: " + safe(found[1], 40)
 			}
 		}
 		return finding(portal.name, detail)
 	}
 	response := httpsExchange(target, port, fmt.Sprintf(sstpRequest, target.Name), timeout)
-	if okStatus.MatchString(response) {
+	if head, _, _ := strings.Cut(response, "\r\n\r\n"); okStatus.MatchString(response) && sstpLength.MatchString(head) {
 		detail := ""
 		if server := serverHeader.FindStringSubmatch(response); server != nil {
 			detail = "server: " + safe(server[1], 200)
@@ -443,7 +451,7 @@ func detectVPN(targets []Target, results []PortResult, timeout time.Duration, co
 		}
 		if result.Port == pptpPort {
 			jobs = append(jobs, func() *VpnFinding { return detectPPTP(target, result.Port, timeout) })
-		} else if result.TLS != "" || result.Banner == "" {
+		} else if (result.TLS != "" || result.Banner == "") && !rawPrint(result.Port) {
 			// OpenVPN can share a port with a TLS server, so TLS ports get the probe too.
 			jobs = append(jobs, func() *VpnFinding { return detectOpenVPN(target, result.Port, "tcp", timeout) })
 		}
@@ -474,7 +482,8 @@ func detectVPN(targets []Target, results []PortResult, timeout time.Duration, co
 	return findings
 }
 
-// labelServices names ports the port list did not know after the VPN found on them.
+// labelServices names ports the port list did not know after the VPN found on them. It
+// changes the results in place, because a copy of a large scan is costly.
 func labelServices(results []PortResult, findings []VpnFinding) []PortResult {
 	names := map[portKey]string{}
 	for _, finding := range findings {
@@ -482,12 +491,10 @@ func labelServices(results []PortResult, findings []VpnFinding) []PortResult {
 			names[portKey{finding.Address, finding.Port}] = strings.ToLower(finding.Name)
 		}
 	}
-	labelled := make([]PortResult, len(results))
 	for index, result := range results {
 		if name, ok := names[portKey{result.Address, result.Port}]; ok && result.Service == "unknown" {
-			result.Service = name
+			results[index].Service = name
 		}
-		labelled[index] = result
 	}
-	return labelled
+	return results
 }
