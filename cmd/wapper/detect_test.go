@@ -88,6 +88,77 @@ func TestSSHServersThatMisbehaveGiveNoFindings(t *testing.T) {
 	}
 }
 
+// SSL 3.0 and older
+
+// serverHello builds the start of a ServerHello record that chooses the given version.
+func serverHello(version int) []byte {
+	return join([]byte{22, 3, 0}, be16(42), []byte{2, 0, 0, 38}, be16(version), random(36))
+}
+
+func TestHandMadeHellos(t *testing.T) {
+	hello := sslHello()
+	equal(t, int(binary.BigEndian.Uint16(hello[3:])), len(hello)-5)                   // record length
+	equal(t, int(hello[6])<<16|int(binary.BigEndian.Uint16(hello[7:])), len(hello)-9) // handshake length
+	equal(t, hello[:3], []byte{22, 3, 0})
+	old := ssl2Hello()
+	equal(t, int(binary.BigEndian.Uint16(old))&0x7fff, len(old)-2)
+	equal(t, old[2:5], []byte{1, 0, 2})
+
+	for version, name := range map[int]string{0x0300: "SSLv3", 0x0301: "TLSv1", 0x0302: "TLSv1.1", 0x0303: "TLSv1.2"} {
+		equal(t, parseServerHello(serverHello(version)), name)
+	}
+	alert := []byte{21, 3, 0, 0, 2, 2, 40, 0, 0, 0, 0}
+	for _, reply := range [][]byte{nil, alert, serverHello(0x0300)[:10], serverHello(0x0200), []byte("HTTP/1.1 400 Bad Request")} {
+		equal(t, parseServerHello(reply), "")
+	}
+	equal(t, isSSL2ServerHello([]byte{0x83, 0x38, 4, 0, 1, 0, 2}), true) // captured from OpenSSL 1.0.1e
+	for _, reply := range [][]byte{nil, {0x83, 0x38, 4}, {0x83, 0x38, 0, 0, 1, 0, 2}, {0x03, 0x38, 4, 0, 1, 0, 2}, serverHello(0x0300)} {
+		equal(t, isSSL2ServerHello(reply), false)
+	}
+}
+
+func TestServersStuckOnOldSSLAreNamed(t *testing.T) {
+	ssl3 := serve(t, func(conn net.Conn) {
+		conn.Read(make([]byte, 1024))
+		conn.Write(serverHello(0x0300))
+	})
+	ssl2 := serve(t, func(conn net.Conn) {
+		hello := make([]byte, 1024)
+		if n, _ := conn.Read(hello); n > 2 && hello[0]&0x80 != 0 && hello[2] == 1 {
+			conn.Write([]byte{0x83, 0x38, 4, 0, 1, 0, 2})
+		}
+	})
+	equal(t, legacyTLSVersion(localhost, ssl3, second), "SSLv3")
+	equal(t, legacyTLSVersion(localhost, ssl2, second), "SSLv2")
+	equal(t, legacyTLSVersion(localhost, serve(t, waitClose), 300*time.Millisecond), "")
+	equal(t, legacyTLSVersion(localhost, closedPort(t), 300*time.Millisecond), "")
+
+	// The TLS library refuses SSL 3.0, and the scan still names it.
+	result := scanPort(localhost, ssl3, second, true)
+	equal(t, [3]string{result.State, result.TLS, result.Service}, [3]string{"open", "SSLv3", "unknown"})
+	notes := portNotes(result, time.Now(), true)
+	equal(t, notes[0].Severity+" "+notes[0].Text, "high the best TLS version offered is the obsolete SSLv3")
+	// A port that never answers costs no extra probe: nothing there looks like TLS.
+	silent := scanPort(localhost, serve(t, waitClose), 300*time.Millisecond, true)
+	equal(t, [2]string{silent.State, silent.TLS}, [2]string{"open", ""})
+}
+
+func TestLooksLikeTLS(t *testing.T) {
+	_, refused := tlsHandshake(localhost, closedPort(t), nil, second)
+	_, plain := tlsHandshake(localhost, serve(t, func(conn net.Conn) { conn.Write([]byte("SSH-2.0-Test\r\n")); waitClose(conn) }), nil, second)
+	_, old := tlsHandshake(localhost, serve(t, func(conn net.Conn) {
+		conn.Read(make([]byte, 1024))
+		conn.Write(serverHello(0x0300))
+	}), nil, second)
+	_, quiet := tlsHandshake(localhost, serve(t, waitClose), nil, 200*time.Millisecond)
+	_, ssl2 := tlsHandshake(localhost, serve(t, func(conn net.Conn) {
+		conn.Read(make([]byte, 1024))
+		conn.Write([]byte{0x80, 3, 0, 0, 1}) // an SSL 2.0 error record
+	}), nil, second)
+	equal(t, [6]bool{looksLikeTLS(nil), looksLikeTLS(refused), looksLikeTLS(old), looksLikeTLS(quiet), looksLikeTLS(plain), looksLikeTLS(ssl2)},
+		[6]bool{false, false, true, false, false, true})
+}
+
 // VPN
 
 func ikeReply(spi []byte, version byte, vendor []byte) []byte {

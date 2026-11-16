@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"io"
 	"net"
 	"sort"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode"
 )
@@ -147,6 +145,12 @@ type tlsReply struct {
 // tlsRequest sends a request over TLS and returns the protocol version, the response and
 // the certificate, or nil when the port does not speak TLS.
 func tlsRequest(target Target, port int, request []byte, timeout time.Duration) *tlsReply {
+	reply, _ := tlsHandshake(target, port, request, timeout)
+	return reply
+}
+
+// tlsHandshake is tlsRequest that also says why a handshake failed.
+func tlsHandshake(target Target, port int, request []byte, timeout time.Duration) (*tlsReply, error) {
 	config := tlsConfigBase.Clone()
 	if net.ParseIP(target.Name) == nil {
 		config.ServerName = target.Name
@@ -154,7 +158,7 @@ func tlsRequest(target Target, port int, request []byte, timeout time.Duration) 
 	dialer := &net.Dialer{Timeout: timeout}
 	conn, err := tls.DialWithDialer(dialer, "tcp", endpoint(target.Address, port), config)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer conn.Close()
 	state := conn.ConnectionState()
@@ -168,7 +172,7 @@ func tlsRequest(target Target, port int, request []byte, timeout time.Duration) 
 	conn.SetWriteDeadline(time.Now().Add(timeout))
 	conn.Write(request)
 	reply.response = readResponse(conn, timeout)
-	return reply
+	return reply, nil
 }
 
 // grabBanner waits for the service to speak first, then falls back to an HTTP probe.
@@ -197,7 +201,7 @@ func scanPort(target Target, port int, timeout time.Duration, banners bool) Port
 	}
 	conn, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout)
 	if err != nil {
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if isRefused(err) {
 			return finish("closed")
 		}
 		return finish("filtered")
@@ -216,10 +220,23 @@ func scanPort(target Target, port int, timeout time.Duration, banners bool) Port
 	}
 	// A silent port or an HTTP 400 often means the service expects TLS.
 	if result.Banner == "" || strings.HasPrefix(result.Banner, "HTTP/") && strings.Contains(result.Banner, " 400 ") {
-		if secure := tlsRequest(target, port, httpProbe, timeout); secure != nil {
+		// The first connection is done. Closing it now matters for servers that take one
+		// client at a time, which would leave the next connection waiting.
+		conn.Close()
+		secure, err := tlsHandshake(target, port, httpProbe, timeout)
+		if secure != nil {
 			result.TLS, result.Banner, result.Cert = secure.version, cleanBanner(secure.response), secure.cert
-		} else if tlsPorts[port] {
-			result.Banner = grabBanner(conn, timeout)
+		} else {
+			// The server may speak a version the TLS library does not, such as SSL 3.0.
+			if tlsPorts[port] || looksLikeTLS(err) {
+				result.TLS = legacyTLSVersion(target, port, timeout)
+			}
+			if tlsPorts[port] && result.TLS == "" {
+				if plain, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout); err == nil {
+					result.Banner = grabBanner(plain, timeout)
+					plain.Close()
+				}
+			}
 		}
 	}
 	return finish("open")

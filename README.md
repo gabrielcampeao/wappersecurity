@@ -2,17 +2,19 @@
 
 wapper is a TCP port scanner written in Go for the reconnaissance phase of an authorized penetration test. It finds open ports on a host or a network range and then, without being asked, reads the banner of each service, audits SSH servers, reads TLS certificates, detects VPN services and names the hosting provider behind the address. A list of findings with a severity closes the report. It is one static binary built from the Go standard library alone, and it runs without root.
 
-This is version 0.4.0. nmap does far more, and the roadmap below lists what I plan to add next.
+This is version 0.4.1. nmap does far more, and the roadmap below lists what I plan to add next.
 
 ## Install
 
-wapper is a single binary with no dependencies. It runs on Linux, macOS, BSD and Windows.
+wapper is a single binary with no dependencies. It runs on Linux, macOS, Windows and FreeBSD, and the tests run on all four for every change.
 
 ```
 git clone https://github.com/gabrielcampeao/wappersecurity.git
 cd wappersecurity
 sh install.sh
 ```
+
+On Windows, download `wapper-windows-amd64.exe` from the releases page instead.
 
 `install.sh` puts the binary at `~/.local/bin/wapper`. With Go 1.21 or newer installed it builds from the source. Without Go it downloads the binary of the latest release for your system. Pass another folder to install elsewhere, for example `sudo sh install.sh /usr/local/bin`. To update, pull and run it again. To remove wapper, delete that file.
 
@@ -37,7 +39,7 @@ $ wapper
 |__/|__/\__,_/ .___/ .___/\___/_/
             /_/   /_/
 
-  TCP port scanner with SSH, TLS, VPN, web, hosting and CVE detection, version 0.4.0
+  TCP port scanner with SSH, TLS, VPN, web, hosting and CVE detection, version 0.4.1
   Scan only systems you own or have written permission to test.
 
 Commands:
@@ -112,7 +114,7 @@ This scan ran against scanme.nmap.org, a host the Nmap project keeps online so p
 
 ```
 $ wapper scanme.nmap.org -F
-wapper 0.4.0 scan report
+wapper 0.4.1 scan report
 
 Host: scanme.nmap.org (45.33.32.156)
   Network: LINODE (Linode)
@@ -137,7 +139,7 @@ This one ran with `--vpn` against a lab on my machine with strongSwan 6.0, OpenV
 
 ```
 $ wapper 127.0.0.1 -p 11943 --vpn
-wapper 0.4.0 scan report
+wapper 0.4.1 scan report
 
 Host: 127.0.0.1
 PORT   STATE     SERVICE  BANNER
@@ -162,11 +164,13 @@ wapper tries a full TCP connection to each port. A port that accepts is open, on
 
 On an open port, wapper waits half a second for the service to speak first, which SSH, FTP and SMTP servers do. If nothing arrives it sends `HEAD / HTTP/1.0` and reads the reply. From an HTTP reply it keeps the status line and the `Server` header. When a port stays silent, answers with HTTP 400, or is a port that normally carries TLS, wapper tries a TLS handshake and repeats the HTTP probe inside it. The report then shows the negotiated TLS version before the banner.
 
+Some servers speak only SSL 3.0 or SSL 2.0, which no current TLS library accepts. When a handshake fails on a port that does look like TLS, wapper sends a hello by hand and reads which version the server answers with. Such a port is reported as `SSLv3` or `SSLv2` with a finding rated high.
+
 A fixed pool of workers pulls ports from one shared queue, so memory use stays flat even on a scan of all 65535 ports.
 
 The workers are goroutines, so a scan uses every core of the machine. On mine, all 65535 ports of localhost take 0.3 seconds with `-c 1000 --quick`.
 
-When you give two or more hosts, wapper first checks which of them are up and scans only those. A host counts as up when it answers a ping, or when it accepts or refuses a connection on port 22, 80, 443, 445 or 3389. On a lab network of 254 addresses with four hosts up, the default scan took 9.6 seconds with discovery and 188 seconds without it. A host behind a firewall that drops all of those probes looks down, so the report says how many hosts were skipped and `-Pn` scans them anyway. The ping needs no root, but it only works where the system allows unprivileged ICMP sockets. Where it does not, the connections decide alone.
+When you give two or more hosts, wapper first checks which of them are up and scans only those. A host counts as up when it answers a ping, or when it accepts or refuses a connection on port 22, 80, 443, 445 or 3389. On a lab network of 254 addresses with four hosts up, the default scan took 9.6 seconds with discovery and 188 seconds without it. A host behind a firewall that drops all of those probes looks down, so the report says how many hosts were skipped and `-Pn` scans them anyway. The ping needs no root. It works on Windows, on macOS and on Linux systems that allow unprivileged ICMP sockets. Elsewhere, FreeBSD included, the connections decide alone.
 
 ## What runs on its own
 
