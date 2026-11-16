@@ -27,6 +27,10 @@ type Report struct {
 	Notes    []Note              // nil when detection did not run
 	Info     map[string]HostInfo // nil when hosts were not looked up
 	Down     int                 // hosts that discovery left out of the scan
+	Changes  []Change            // differences from an earlier report
+	Compared bool                // an earlier report was given, so Changes is meaningful
+	Skipped  map[string]bool     // addresses that discovery found down
+	Ports    []int               // ports this run scanned on every host
 }
 
 func paint(text, color string, enabled bool) string {
@@ -204,6 +208,12 @@ func renderText(report Report, color bool) string {
 		summary += fmt.Sprintf(" %s.", count(len(report.Notes), "finding"))
 	}
 	lines = append(lines, summary)
+	if report.Compared {
+		lines = append(lines, "", fmt.Sprintf("Changes since the earlier report: %d", len(report.Changes)))
+		for _, change := range report.Changes {
+			lines = append(lines, "  "+change.String())
+		}
+	}
 	if report.Down > 0 {
 		verb := "hosts did"
 		if report.Down == 1 {
@@ -259,6 +269,7 @@ type jsonReport struct {
 	} `json:"summary"`
 	HostsDown int        `json:"hosts_down"`
 	Hosts     []jsonHost `json:"hosts"`
+	Changes   *[]Change  `json:"changes,omitempty"`
 }
 
 func renderJSON(report Report) string {
@@ -302,6 +313,10 @@ func renderJSON(report Report) string {
 			entry.Findings = &findings
 		}
 		out.Hosts = append(out.Hosts, entry)
+	}
+	if report.Compared {
+		changes := append([]Change{}, report.Changes...)
+		out.Changes = &changes
 	}
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)

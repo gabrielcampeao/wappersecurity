@@ -45,7 +45,9 @@ Everything lives in `cmd/wapper`, as one Go package.
 * `web.go` requests the front page of web servers and summarizes the answer.
 * `cve.go` maps banners to product names and asks the CVE database about each version.
 * `notes.go` turns what the other modules observed into findings with a severity.
-* `report.go` renders results as text or JSON.
+* `report.go` renders results as text or JSON, and `html.go` as an HTML page.
+* `diff.go` compares a scan with an earlier report.
+* `legacy.go` finds servers stuck on SSL 3.0 and SSL 2.0.
 * `main.go` parses arguments, runs the scan, writes the report and sets the exit code.
 
 ## Decisions
@@ -73,6 +75,28 @@ For each version wapper sends three small queries: the total, the number exploit
 Severity is high when a CVE of that version is exploited in the wild, medium when one of the three named has a CVSS of 7 or more, and low otherwise. The old table stays as the fallback for `--no-lookup` and for when the database is unreachable, and it is left out for any port the database answered for, so nothing is reported twice.
 
 What this does not do: it trusts the version in the banner, which distributions keep while they patch, and it trusts the matching of the database, which listed a 2017 CVE of another product for MariaDB 10.6.28. Every finding says to confirm it. It was checked against a real Apache 2.4.49 in a container, where CVE-2021-41773 came first, and against nginx 1.30.5, which gave no finding.
+
+### Retries
+
+A lost packet and a firewall look the same from outside: no answer. Scanners that never ask again report open ports as filtered when the network is busy, and that is a common complaint about the fast ones. wapper asks a silent port once more. The second try is skipped on a host where more than one port in five is silent, because that pattern is a filter and a retry would double the time of the scan for nothing.
+
+### Comparing scans
+
+The earlier report is the JSON file wapper wrote, so no database or state folder is involved. Three rules keep the comparison honest. A port is only called closed when this scan looked at it. A host that discovery found down counts as scanned, so the ports it had open are reported as closed, which was a bug in the first draft: the host that disappeared was the one change the comparison did not show. Findings are compared only when this run looked for findings.
+
+Text from the old file is cleaned of control characters like text from the network, since the file may come from someone else.
+
+### HTML report
+
+The page is one file with inline styles, no scripts and no reference to any other site, so it works offline and can be attached to a ticket. It is rendered with `html/template`, which escapes every value. That matters here more than in most programs, because banners, page titles and certificate names are written by the machines being scanned. A test feeds markup through every field and checks that none of it survives.
+
+### Trust
+
+wapper is run by people with access to networks, against machines they answer for. What it may do is therefore written down in the README and enforced by tests in `audit_test.go`: which hosts the code may name, which addresses it may contain, which packages it may import, where it may write, and that it has no dependencies. Each of those tests was checked by breaking the rule on purpose and watching it fail.
+
+The same was checked from outside with strace during a scan. With `--no-lookup` the process connected only to the target. With lookups on it also reached the local resolver and the two addresses of the CVE database. It opened no file for writing and started no process.
+
+The workflows pin actions to commits, since a moved tag on a third party action would otherwise run new code with access to the repository. Each change runs govulncheck against the code and the Go version.
 
 ### Detection is on by default
 
@@ -147,7 +171,7 @@ The test suite runs against real listeners on 127.0.0.1: one that speaks first, 
 
 Three things were checked by hand. The filtered state needs a host that drops packets, so it was tested against an unroutable address. The IKE, OpenVPN and PPTP probes were run against strongSwan 6.0, OpenVPN 2.6 and pptpd in containers, where strongSwan logged the IKEv2 request as a valid `IKE_SA_INIT` and completed the exchange. The colored output was checked in a pseudo terminal.
 
-The suite has 60 tests and five fuzz tests, and covers 92 percent of the statements. It runs with the race detector. The fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python. Every change runs the suite on Linux, macOS, Windows and FreeBSD. The Windows build has its own code for three things the other systems share: telling a refused connection from a filtered one, the ICMP ping, and switching the console to ANSI colors.
+The suite has 80 tests and five fuzz tests, and covers 93 percent of the statements. It runs with the race detector. The fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python. Every change runs the suite on Linux, macOS, Windows and FreeBSD. The Windows build has its own code for three things the other systems share: telling a refused connection from a filtered one, the ICMP ping, and switching the console to ANSI colors.
 
 ## Review notes for 0.3.0
 
