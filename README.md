@@ -1,12 +1,12 @@
 # wapper
 
-wapper is a TCP port scanner written in Python for the reconnaissance phase of an authorized penetration test. It finds open ports on a host or a network range and then, without being asked, reads the banner of each service, audits SSH servers, reads TLS certificates, detects VPN services and names the hosting provider behind the address. A list of findings with a severity closes the report. It uses only the Python standard library and runs without root.
+wapper is a TCP port scanner written in Go for the reconnaissance phase of an authorized penetration test. It finds open ports on a host or a network range and then, without being asked, reads the banner of each service, audits SSH servers, reads TLS certificates, detects VPN services and names the hosting provider behind the address. A list of findings with a severity closes the report. It is one static binary built from the Go standard library alone, and it runs without root.
 
-This is version 0.3.0. nmap does far more, and the roadmap below lists what I plan to add next.
+This is version 0.4.0. nmap does far more, and the roadmap below lists what I plan to add next.
 
 ## Install
 
-wapper needs Python 3.8 or newer and nothing else. It runs on any Linux distribution, macOS, BSD and Windows.
+wapper is a single binary with no dependencies. It runs on Linux, macOS, BSD and Windows.
 
 ```
 git clone https://github.com/gabrielcampeao/wappersecurity.git
@@ -14,11 +14,15 @@ cd wappersecurity
 sh install.sh
 ```
 
-`install.sh` packs wapper into one executable file at `~/.local/bin/wapper`. It needs no pip and no network access. Pass another folder to install elsewhere, for example `sudo sh install.sh /usr/local/bin`. To update, pull and run it again. To remove wapper, delete that file.
+`install.sh` puts the binary at `~/.local/bin/wapper`. With Go 1.21 or newer installed it builds from the source. Without Go it downloads the binary of the latest release for your system. Pass another folder to install elsewhere, for example `sudo sh install.sh /usr/local/bin`. To update, pull and run it again. To remove wapper, delete that file.
 
-Recent Debian, Ubuntu and Fedora releases refuse a plain `pip install .` with the error `externally-managed-environment`. That is the distribution protecting its own Python packages, and `install.sh` is not affected by it. If you prefer a package install, `pipx install .` works too.
+With Go you can also install it in one step:
 
-You can also skip the install and run `python3 -m wapper` from the repository folder.
+```
+go install github.com/gabrielcampeao/wappersecurity/cmd/wapper@latest
+```
+
+The binary is statically linked, so the same file works on any Linux distribution of the same processor type, whatever its age or C library.
 
 ## Usage
 
@@ -33,7 +37,7 @@ $ wapper
 |__/|__/\__,_/ .___/ .___/\___/_/
             /_/   /_/
 
-  TCP port scanner with SSH, TLS, VPN and hosting detection, version 0.3.0
+  TCP port scanner with SSH, TLS, VPN, web, hosting and CVE detection, version 0.4.0
   Scan only systems you own or have written permission to test.
 
 Commands:
@@ -45,7 +49,7 @@ Commands:
   wapper -iL targets.txt --json -o r.json scan a list and save a JSON report
   wapper -h                               show every option
 
-SSH, TLS, VPN and hosting provider detection run on their own for every scan.
+SSH, TLS, VPN, web, hosting provider and CVE detection run on their own for every scan.
 ```
 
 Several options follow nmap, so they should feel familiar: `-p-` for all ports, `-F` for a fast scan, `-T0` to `-T5` for timing, `-iL` for a target file, `-Pn` to skip host discovery, `-4` and `-6` to pick the address family.
@@ -66,8 +70,8 @@ options:
                         for all
   -F, --fast            scan only the 20 most common ports
   --top N               scan the N most common ports (default: 100)
-  -T 0-5                timing template, from 0 (slow and quiet) to 5 (fast
-                        and noisy) (default: 3)
+  -T 0-5                timing template, from 0 (slow and quiet) to 5 (fast and
+                        noisy) (default: 3)
   -t TIMEOUT, --timeout TIMEOUT
                         seconds to wait for each connection (default: 1.5, set
                         by -T)
@@ -75,8 +79,8 @@ options:
                         simultaneous connections (default: 256, set by -T)
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
-  --quick               only find open ports: no banners and no SSH, TLS, VPN
-                        or hosting detection
+  --quick               only find open ports: no banners and no SSH, TLS, VPN,
+                        web, hosting or CVE detection
   -Pn                   scan every host, also those that look down (discovery
                         runs for two or more hosts)
   --no-lookup           send nothing to third parties: no address registry
@@ -86,7 +90,7 @@ options:
   -o FILE, --output FILE
                         write the report to FILE
   -q, --quiet           do not print the logo
-  --version             show program's version number and exit
+  --version             show the version and exit
 ```
 
 The timing templates set the timeout and the number of simultaneous connections. `-t` and `-c` override them.
@@ -108,7 +112,7 @@ This scan ran against scanme.nmap.org, a host the Nmap project keeps online so p
 
 ```
 $ wapper scanme.nmap.org -F
-wapper 0.3.0 scan report
+wapper 0.4.0 scan report
 
 Host: scanme.nmap.org (45.33.32.156)
   Network: LINODE (Linode)
@@ -133,7 +137,7 @@ This one ran with `--vpn` against a lab on my machine with strongSwan 6.0, OpenV
 
 ```
 $ wapper 127.0.0.1 -p 11943 --vpn
-wapper 0.3.0 scan report
+wapper 0.4.0 scan report
 
 Host: 127.0.0.1
 PORT   STATE     SERVICE  BANNER
@@ -160,7 +164,7 @@ On an open port, wapper waits half a second for the service to speak first, whic
 
 A fixed pool of workers pulls ports from one shared queue, so memory use stays flat even on a scan of all 65535 ports.
 
-A scan of 20000 connections or more is split over up to eight processes, because one Python process only uses one core. On my machine a scan of all 65535 ports of localhost with `-c 1000 --quick` went from 6.0 seconds to 0.9.
+The workers are goroutines, so a scan uses every core of the machine. On mine, all 65535 ports of localhost take 0.3 seconds with `-c 1000 --quick`.
 
 When you give two or more hosts, wapper first checks which of them are up and scans only those. A host counts as up when it answers a ping, or when it accepts or refuses a connection on port 22, 80, 443, 445 or 3389. On a lab network of 254 addresses with four hosts up, the default scan took 9.6 seconds with discovery and 188 seconds without it. A host behind a firewall that drops all of those probes looks down, so the report says how many hosts were skipped and `-Pn` scans them anyway. The ping needs no root, but it only works where the system allows unprivileged ICMP sockets. Where it does not, the connections decide alone.
 
@@ -222,7 +226,7 @@ I checked the IPsec, OpenVPN and PPTP probes against real servers. The SSTP and 
 * Gateways throttle repeated handshakes. After several scans in a minute, strongSwan answered with less detail and stopped answering IKEv1 until its limit expired.
 * Service names come from the port number. A banner or a VPN finding overrides that only for SSH and for ports wapper does not know.
 * One run accepts at most 65536 hosts.
-* wapper raises its open file limit to fit `-c` when the system allows it, and lowers `-c` to fit the limit when it does not.
+* wapper lowers `-c` when the open file limit of the system is too small for it.
 
 ## Roadmap
 
@@ -235,10 +239,10 @@ I checked the IPsec, OpenVPN and PPTP probes against real servers. The SSTP and 
 ## Tests
 
 ```
-python -m unittest discover -s tests
+go test -race ./cmd/...
 ```
 
-The tests start real listeners on localhost and scan them, including TLS servers with a certificate created by the `openssl` command. They need no network access and no extra Python packages.
+The tests start real listeners on localhost and scan them, including TLS servers with a certificate created in the test. Fuzz tests feed random bytes to every parser that reads data from the network. The tests need no network access and no packages besides Go.
 
 ## Legal
 

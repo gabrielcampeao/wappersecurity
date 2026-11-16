@@ -27,30 +27,34 @@ Out of scope for now: SYN scans, general UDP scans, operating system detection, 
 
 ## Constraints
 
-* Standard library only. A security tool with no dependencies has nothing to audit besides its own code, and it installs anywhere Python 3.8 runs.
+* Standard library only. A security tool with no dependencies has nothing to audit besides its own code, and the result is one static binary that runs on any system Go compiles for.
 * No root. Connect scans work through the normal socket API.
 * A typo must not start a huge scan. One run is capped at 65536 hosts.
 
-## Modules
+## Files
 
-* `targets.py` parses port specifications and expands targets into addresses. Host names are resolved once, before the scan starts.
-* `services.py` holds the common port list and names the service on a port.
-* `scanner.py` connects, classifies the port state, then grabs and cleans the banner.
-* `vpn.py` builds the VPN probes, parses the replies and turns them into findings.
-* `cert.py` reads the few certificate fields the report needs from the DER encoding.
-* `ssh.py` reads the algorithm offer of an SSH server and judges it.
-* `hostinfo.py` looks up the reverse DNS name and the registered network, and names the provider.
-* `web.py` requests the front page of web servers and summarizes the answer.
-* `cve.py` maps banners to product names and asks the CVE database about each version.
-* `notes.py` turns what the other modules observed into findings with a severity.
-* `report.py` renders results as text or JSON.
-* `cli.py` parses arguments, runs the scan, writes the report and sets the exit code.
+Everything lives in `cmd/wapper`, as one Go package.
+
+* `targets.go` parses port specifications and expands targets into addresses. Host names are resolved once, before the scan starts.
+* `services.go` holds the common port list and names the service on a port.
+* `scanner.go` connects, classifies the port state, then grabs and cleans the banner.
+* `vpn.go` builds the VPN probes, parses the replies and turns them into findings.
+* `cert.go` picks the few certificate fields the report needs.
+* `ssh.go` reads the algorithm offer of an SSH server and judges it.
+* `hostinfo.go` looks up the reverse DNS name and the registered network, and names the provider.
+* `web.go` requests the front page of web servers and summarizes the answer.
+* `cve.go` maps banners to product names and asks the CVE database about each version.
+* `notes.go` turns what the other modules observed into findings with a severity.
+* `report.go` renders results as text or JSON.
+* `main.go` parses arguments, runs the scan, writes the report and sets the exit code.
 
 ## Decisions
 
-### Several processes
+### Go
 
-One Python process uses one core, and on a target that answers at once the scan is bound by CPU. A scan of 20000 connections or more is therefore cut into pieces of 2048 connections and handed to a pool of up to eight processes, each with its share of the connection limit so the total stays what the user asked for. Smaller scans stay in one process, where starting workers would cost more than it saves. The workers ignore Ctrl+C and the parent terminates them, so an interrupted scan leaves nothing behind. Measured on all 65535 ports of localhost: 6.0 seconds before, 0.9 after.
+Versions up to 0.3.0 were written in Python. 0.4.0 is a port to Go, file by file, that keeps the options, the report formats and the exit codes. The workers are goroutines, so a scan uses every core, and wapper is one static binary that needs nothing installed on the machine.
+
+To check the port, both versions scanned the same targets and their JSON reports were compared field by field: localhost, a lab network with a vulnerable Apache, a current nginx, PostgreSQL and MariaDB, and github.com. More than 3000 fields, no differences. The usage errors were compared too, and both versions exit with the same codes.
 
 ### Host discovery
 
@@ -80,7 +84,7 @@ The algorithm lists are in the first packet a server sends after the version str
 
 ### Certificates
 
-The standard library returns the raw certificate of an unverified connection but only decodes verified ones. wapper walks the DER structure itself for the subject, issuer, expiry date and alternative names. The parser returns nothing on any malformed input. It was run against 200000 corrupted copies of a real certificate and 50000 random inputs without an unhandled error.
+The TLS library of Go hands over the certificate of a connection it was told not to verify, already decoded. wapper takes the subject, issuer, expiry date and alternative names from it.
 
 ### Hosting provider
 
@@ -92,7 +96,7 @@ Banners, certificate names, DNS names, registry data and algorithm names all com
 
 ### Installing
 
-Distributions that follow PEP 668 reject `pip install .` outside a virtual environment. Because wapper has no dependencies, `install.sh` packs it into a single executable archive with `zipapp`. That needs no pip, no virtual environment and no network.
+wapper is a static binary, built with cgo turned off, so it does not depend on the C library of the system. `install.sh` builds it when Go is present and downloads a release binary when it is not. A release is made by pushing a version tag, which builds the binaries for eight systems and attaches them with their checksums.
 
 ### Port states
 
@@ -116,7 +120,7 @@ When scanning localhost, the kernel can pick the scanned port as the source port
 
 ### TLS
 
-The scanner tries TLS on ports that normally carry it, on ports that stay silent, and on ports that answer a plain request with HTTP 400. The TLS context accepts any certificate and the oldest protocol versions OpenSSL still allows, because the scanner wants to observe the service and has no reason to trust it. Certificate fields are read by `cert.py`.
+The scanner tries TLS on ports that normally carry it, on ports that stay silent, and on ports that answer a plain request with HTTP 400. The TLS configuration accepts any certificate, every cipher suite and versions back to TLS 1.0, because the scanner wants to observe the service and has no reason to trust it. Go has no SSL 3.0, so a server that speaks nothing newer is reported as open without TLS. Certificate fields are read by `cert.py`.
 
 ### VPN probes
 
@@ -143,7 +147,7 @@ The test suite runs against real listeners on 127.0.0.1: one that speaks first, 
 
 Three things were checked by hand. The filtered state needs a host that drops packets, so it was tested against an unroutable address. The IKE, OpenVPN and PPTP probes were run against strongSwan 6.0, OpenVPN 2.6 and pptpd in containers, where strongSwan logged the IKEv2 request as a valid `IKE_SA_INIT` and completed the exchange. The colored output was checked in a pseudo terminal.
 
-For 0.3.0 the suite gained a fake SSH server that sends chosen algorithm lists and misbehaves in six ways, a certificate with alternative names created by `openssl`, registry answers that are malformed or missing, and the new options. It has 79 tests and passes on Python 3.8, 3.9, 3.10, 3.11, 3.12, 3.13 and 3.14. The installed executable was also run on 3.8, 3.12 and 3.14 through the path that uses several processes, because 3.14 starts worker processes in a different way. `install.sh` followed by the suite was run in clean Debian 13, Ubuntu 22.04 and Alpine containers. The automatic detection was also run against scanme.nmap.org, where it named Linode as the host and reported the old SSH algorithms of that server.
+The suite has 57 tests and five fuzz tests, and covers 92 percent of the statements. It runs with the race detector. The fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python, and it cross compiles for Linux, macOS, Windows and FreeBSD.
 
 ## Review notes for 0.3.0
 

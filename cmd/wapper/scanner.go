@@ -1,0 +1,340 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unicode"
+)
+
+const (
+	passiveWait = 500 * time.Millisecond // how long to wait for a service that speaks first
+	maxBanner   = 120
+	minBanner   = 4 // shorter fragments are almost always binary protocol noise
+)
+
+var (
+	httpProbe = []byte("HEAD / HTTP/1.0\r\n\r\n")
+	tlsPorts  = map[int]bool{443: true, 465: true, 636: true, 990: true, 993: true, 995: true,
+		4443: true, 5986: true, 6443: true, 8443: true, 8883: true, 10443: true}
+	discoveryPorts = []int{22, 80, 443, 445, 3389} // an answer of any kind shows the host is up
+	tlsVersions    = map[uint16]string{tls.VersionTLS10: "TLSv1", tls.VersionTLS11: "TLSv1.1",
+		tls.VersionTLS12: "TLSv1.2", tls.VersionTLS13: "TLSv1.3"}
+)
+
+// PortResult is what the scan learned about one port.
+type PortResult struct {
+	Host    string
+	Address string
+	Port    int
+	State   string // "open", "closed" or "filtered"
+	Service string
+	Banner  string
+	TLS     string // negotiated protocol version, empty when the port does not speak TLS
+	Cert    *Certificate
+	HTTP    string // page title, redirect and software of a web server
+}
+
+func nil2ctx() context.Context { return context.Background() }
+
+func printable(r rune) bool { return unicode.IsPrint(r) && r != unicode.ReplacementChar }
+
+func cut(text string, limit int) string {
+	runes := []rune(text)
+	if len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return text
+}
+
+// safe drops control characters, so text from a server cannot inject terminal escapes.
+func safe(text string, limit int) string {
+	kept := strings.Map(func(r rune) rune {
+		if printable(r) {
+			return r
+		}
+		return -1
+	}, strings.ToValidUTF8(text, ""))
+	return cut(strings.TrimSpace(kept), limit)
+}
+
+// firstRun returns the first printable run of a line, so binary framing around text is dropped.
+func firstRun(line string) string {
+	runes := []rune(line)
+	start := 0
+	for start < len(runes) && !printable(runes[start]) {
+		start++
+	}
+	end := start
+	for end < len(runes) && printable(runes[end]) {
+		end++
+	}
+	return strings.TrimSpace(string(runes[start:end]))
+}
+
+// cleanBanner reduces a raw response to one printable line.
+func cleanBanner(data []byte) string {
+	text := strings.ToValidUTF8(string(data), string(unicode.ReplacementChar))
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(text, "\n")
+	for i := range lines {
+		lines[i] = firstRun(lines[i])
+	}
+	for i, line := range lines {
+		if len([]rune(line)) < minBanner {
+			continue
+		}
+		banner := line
+		if strings.HasPrefix(banner, "HTTP/") {
+			for _, header := range lines[i+1:] {
+				if header == "" {
+					break // end of the response headers
+				}
+				if strings.HasPrefix(strings.ToLower(header), "server:") {
+					banner += " | " + strings.TrimSpace(header[len("server:"):])
+					break
+				}
+			}
+		}
+		return cut(banner, maxBanner)
+	}
+	return ""
+}
+
+func endpoint(address string, port int) string {
+	return net.JoinHostPort(address, strconv.Itoa(port))
+}
+
+// readSome returns whatever arrives first, or nothing after the wait.
+func readSome(conn net.Conn, wait time.Duration) []byte {
+	buffer := make([]byte, 1024)
+	conn.SetReadDeadline(time.Now().Add(wait))
+	n, _ := conn.Read(buffer)
+	return buffer[:n]
+}
+
+// readResponse reads until the peer closes, the limit is reached or the wait runs out.
+func readResponse(conn net.Conn, wait time.Duration) []byte {
+	conn.SetReadDeadline(time.Now().Add(wait))
+	data, _ := io.ReadAll(io.LimitReader(conn, 65536))
+	return data
+}
+
+var tlsConfigBase = func() *tls.Config {
+	// Accept any certificate and old protocol versions: the goal is to look, not to trust.
+	var suites []uint16
+	for _, suite := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
+		suites = append(suites, suite.ID)
+	}
+	return &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10, CipherSuites: suites}
+}()
+
+type tlsReply struct {
+	version  string
+	response []byte
+	cert     *Certificate
+}
+
+// tlsRequest sends a request over TLS and returns the protocol version, the response and
+// the certificate, or nil when the port does not speak TLS.
+func tlsRequest(target Target, port int, request []byte, timeout time.Duration) *tlsReply {
+	config := tlsConfigBase.Clone()
+	if net.ParseIP(target.Name) == nil {
+		config.ServerName = target.Name
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	conn, err := tls.DialWithDialer(dialer, "tcp", endpoint(target.Address, port), config)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	state := conn.ConnectionState()
+	reply := &tlsReply{version: tlsVersions[state.Version]}
+	if reply.version == "" {
+		reply.version = "TLS"
+	}
+	if len(state.PeerCertificates) > 0 {
+		reply.cert = describeCertificate(state.PeerCertificates[0])
+	}
+	conn.SetWriteDeadline(time.Now().Add(timeout))
+	conn.Write(request)
+	reply.response = readResponse(conn, timeout)
+	return reply
+}
+
+// grabBanner waits for the service to speak first, then falls back to an HTTP probe.
+func grabBanner(conn net.Conn, timeout time.Duration) string {
+	wait := passiveWait
+	if timeout < wait {
+		wait = timeout
+	}
+	data := readSome(conn, wait)
+	if len(data) == 0 {
+		conn.SetWriteDeadline(time.Now().Add(timeout))
+		if _, err := conn.Write(httpProbe); err != nil {
+			return ""
+		}
+		data = readSome(conn, timeout)
+	}
+	return cleanBanner(data)
+}
+
+func scanPort(target Target, port int, timeout time.Duration, banners bool) PortResult {
+	result := PortResult{Host: target.Name, Address: target.Address, Port: port}
+	finish := func(state string) PortResult {
+		result.State = state
+		result.Service = identify(port, result.Banner, result.TLS)
+		return result
+	}
+	conn, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout)
+	if err != nil {
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return finish("closed")
+		}
+		return finish("filtered")
+	}
+	defer conn.Close()
+	// A local scan can connect a socket to itself when the kernel picks the scanned port
+	// as the source port. Nothing is listening in that case.
+	if conn.LocalAddr().String() == conn.RemoteAddr().String() {
+		return finish("closed")
+	}
+	if !banners {
+		return finish("open")
+	}
+	if !tlsPorts[port] {
+		result.Banner = grabBanner(conn, timeout)
+	}
+	// A silent port or an HTTP 400 often means the service expects TLS.
+	if result.Banner == "" || strings.HasPrefix(result.Banner, "HTTP/") && strings.Contains(result.Banner, " 400 ") {
+		if secure := tlsRequest(target, port, httpProbe, timeout); secure != nil {
+			result.TLS, result.Banner, result.Cert = secure.version, cleanBanner(secure.response), secure.cert
+		} else if tlsPorts[port] {
+			result.Banner = grabBanner(conn, timeout)
+		}
+	}
+	return finish("open")
+}
+
+// ScanOptions holds what every scan needs.
+type ScanOptions struct {
+	Timeout     time.Duration
+	Concurrency int
+	Banners     bool
+	Progress    func(done int) // called with the number of ports finished so far
+}
+
+func sortResults(results []PortResult, targets []Target) {
+	order := map[string]int{}
+	for index, target := range targets {
+		order[target.Address] = index
+	}
+	sort.SliceStable(results, func(a, b int) bool {
+		if order[results[a].Address] != order[results[b].Address] {
+			return order[results[a].Address] < order[results[b].Address]
+		}
+		return results[a].Port < results[b].Port
+	})
+}
+
+// scan checks every port on every target with a fixed number of workers.
+func scan(targets []Target, ports []int, options ScanOptions) []PortResult {
+	type job struct {
+		target Target
+		port   int
+	}
+	workers := options.Concurrency
+	if workers < 1 {
+		workers = 1
+	}
+	jobs := make(chan job, workers)
+	results := make([]PortResult, 0, len(targets)*len(ports))
+	var lock sync.Mutex
+	var group sync.WaitGroup
+	var done atomic.Int64
+	for i := 0; i < workers; i++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for j := range jobs {
+				result := scanPort(j.target, j.port, options.Timeout, options.Banners)
+				lock.Lock()
+				results = append(results, result)
+				lock.Unlock()
+				if count := done.Add(1); options.Progress != nil {
+					options.Progress(int(count))
+				}
+			}
+		}()
+	}
+	for _, target := range targets {
+		for _, port := range ports {
+			jobs <- job{target, port}
+		}
+	}
+	close(jobs)
+	group.Wait()
+	sortResults(results, targets)
+	return results
+}
+
+// isUp reports whether a host answers a ping, or accepts or refuses one of a few connections.
+func isUp(target Target, timeout time.Duration) bool {
+	answers := make(chan bool, len(discoveryPorts)+1)
+	go func() { answers <- ping(target.Address, timeout) }()
+	for _, port := range discoveryPorts {
+		go func(port int) {
+			answers <- scanPort(target, port, timeout, false).State != "filtered"
+		}(port)
+	}
+	up := false
+	for i := 0; i <= len(discoveryPorts); i++ {
+		if <-answers {
+			up = true
+		}
+	}
+	return up
+}
+
+// limited runs the jobs with at most `limit` of them at a time.
+func limited(count, limit int, job func(index int)) {
+	if limit < 1 {
+		limit = 1
+	}
+	slots := make(chan struct{}, limit)
+	var group sync.WaitGroup
+	for index := 0; index < count; index++ {
+		group.Add(1)
+		slots <- struct{}{}
+		go func(index int) {
+			defer group.Done()
+			job(index)
+			<-slots
+		}(index)
+	}
+	group.Wait()
+}
+
+// discover returns the targets that are up, in their original order.
+func discover(targets []Target, timeout time.Duration, concurrency int) []Target {
+	up := make([]bool, len(targets))
+	limited(len(targets), concurrency/(len(discoveryPorts)+1), func(index int) {
+		up[index] = isUp(targets[index], timeout)
+	})
+	var alive []Target
+	for index, target := range targets {
+		if up[index] {
+			alive = append(alive, target)
+		}
+	}
+	return alive
+}

@@ -1,33 +1,41 @@
 #!/bin/sh
-# Installs the wapper command for the current user. Works on any Linux
-# distribution, macOS or BSD that has Python 3.8 or newer.
+# Installs the wapper command for the current user. Works on Linux, macOS and BSD.
 #
-# wapper has no dependencies, so it is packed into one executable file with the
-# zipapp module of the standard library. That needs no pip, no virtual
-# environment and no network access, and it is not affected by distributions
-# that forbid "pip install" outside a virtual environment (PEP 668).
+# wapper is one static binary with no dependencies. When Go is installed, this script
+# builds it from the source in this folder. Without Go it downloads the binary of the
+# latest release for this system.
 set -eu
 
 cd "$(dirname "$0")"
 target="${1:-$HOME/.local/bin}"
-
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "install.sh: python3 not found. Install Python 3.8 or newer first." >&2
-    exit 1
-fi
-if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))'; then
-    echo "install.sh: wapper needs Python 3.8 or newer, found $(python3 -V 2>&1)." >&2
-    exit 1
-fi
-
-build="$(mktemp -d)"
-trap 'rm -rf "$build"' EXIT
-mkdir "$build/wapper"
-cp wapper/*.py "$build/wapper/"
-cp wapper/__main__.py "$build/__main__.py"
+repository="gabrielcampeao/wappersecurity"
 
 mkdir -p "$target"
-python3 -m zipapp "$build" -p "/usr/bin/env python3" -o "$target/wapper"
+if command -v go >/dev/null 2>&1; then
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$target/wapper" ./cmd/wapper
+else
+    system="$(uname -s | tr '[:upper:]' '[:lower:]')"
+    case "$(uname -m)" in
+        x86_64|amd64) machine=amd64 ;;
+        aarch64|arm64) machine=arm64 ;;
+        armv7l|armv6l) machine=arm ;;
+        i386|i686) machine=386 ;;
+        *) echo "install.sh: no release binary for $(uname -m). Install Go and run this again." >&2
+           exit 1 ;;
+    esac
+    url="https://github.com/$repository/releases/latest/download/wapper-$system-$machine"
+    echo "Go not found, downloading $url"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -o "$target/wapper.download" "$url"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$target/wapper.download" "$url"
+    else
+        echo "install.sh: install Go, curl or wget and run this again." >&2
+        exit 1
+    fi
+    chmod +x "$target/wapper.download"
+    mv "$target/wapper.download" "$target/wapper"
+fi
 echo "Installed $("$target/wapper" --version) to $target/wapper"
 
 case ":$PATH:" in
