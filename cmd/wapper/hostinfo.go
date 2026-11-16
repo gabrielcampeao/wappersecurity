@@ -1,0 +1,210 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// shortcut: rdap.org limits anonymous clients, so only the first hosts of a run are
+// looked up. Query the registries directly if larger runs need it.
+const maxRDAPHosts = 16
+
+var rdapURL = "https://rdap.org/ip/" // redirects to the registry responsible for the address
+
+type provider struct {
+	pattern    *regexp.Regexp
+	name, kind string
+}
+
+func providerList(entries ...[3]string) []provider {
+	var list []provider
+	for _, entry := range entries {
+		list = append(list, provider{regexp.MustCompile(entry[0]), entry[1], entry[2]})
+	}
+	return list
+}
+
+// Pattern over the DNS name and the registration data, provider and kind. First match wins.
+var providers = providerList(
+	[3]string{`cloudfront`, "Amazon CloudFront", "CDN"},
+	[3]string{`amazonaws|amazon|\baws\b|\bec2\b`, "Amazon AWS", "cloud/VPS"},
+	[3]string{`googleusercontent|google[- ]cloud|\bgcp\b`, "Google Cloud", "cloud/VPS"},
+	[3]string{`azure|cloudapp\.net|\bmsft\b|microsoft`, "Microsoft Azure", "cloud/VPS"},
+	[3]string{`digitalocean`, "DigitalOcean", "cloud/VPS"},
+	[3]string{`linode`, "Akamai Linode", "cloud/VPS"},
+	[3]string{`vultr|choopa|constant company`, "Vultr", "cloud/VPS"},
+	[3]string{`hetzner|your-server\.de`, "Hetzner", "cloud/VPS"},
+	[3]string{`\bovh\b|ovh\.(net|com|ca)|ovhcloud`, "OVHcloud", "cloud/VPS"},
+	[3]string{`contabo`, "Contabo", "cloud/VPS"},
+	[3]string{`oraclecloud|oracle`, "Oracle Cloud", "cloud/VPS"},
+	[3]string{`scaleway|poneytelecom|online s\.a\.s`, "Scaleway", "cloud/VPS"},
+	[3]string{`alibaba|aliyun`, "Alibaba Cloud", "cloud/VPS"},
+	[3]string{`tencent`, "Tencent Cloud", "cloud/VPS"},
+	[3]string{`hostinger`, "Hostinger", "cloud/VPS"},
+	[3]string{`leaseweb`, "Leaseweb", "cloud/VPS"},
+	[3]string{`ionos|1and1|1&1`, "IONOS", "cloud/VPS"},
+	[3]string{`godaddy|secureserver\.net`, "GoDaddy", "cloud/VPS"},
+	[3]string{`hostgator`, "HostGator", "cloud/VPS"},
+	[3]string{`locaweb`, "Locaweb", "cloud/VPS"},
+	[3]string{`kinghost`, "KingHost", "cloud/VPS"},
+	[3]string{`cloudflare`, "Cloudflare", "CDN"},
+	[3]string{`fastly`, "Fastly", "CDN"},
+	[3]string{`akamai`, "Akamai", "CDN"},
+	[3]string{`incapsula|imperva`, "Imperva", "CDN"},
+	[3]string{`sucuri`, "Sucuri", "CDN"},
+)
+
+// Ranges that are not private in the strict sense and still never routed on the internet.
+var reserved = func() []netip.Prefix {
+	var list []netip.Prefix
+	for _, text := range []string{"100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15",
+		"198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "2001:db8::/32"} {
+		list = append(list, netip.MustParsePrefix(text))
+	}
+	return list
+}()
+
+// HostInfo says who runs an address.
+type HostInfo struct {
+	RDNS     string
+	Network  string // network name and owner from the address registry
+	Provider string // "DigitalOcean (cloud/VPS)", empty when no known provider matches
+}
+
+// classify names the hosting provider that the given names and descriptions point to.
+func classify(texts ...string) string {
+	text := strings.ToLower(strings.Join(texts, " "))
+	for _, entry := range providers {
+		if entry.pattern.MatchString(text) {
+			return entry.name + " (" + entry.kind + ")"
+		}
+	}
+	return ""
+}
+
+func isPublic(address string) bool {
+	ip, err := netip.ParseAddr(address)
+	if err != nil {
+		return false
+	}
+	ip = ip.WithZone("").Unmap()
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	for _, prefix := range reserved {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+var reverseDNS = func(address string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	names, err := net.DefaultResolver.LookupAddr(ctx, address)
+	if err != nil || len(names) == 0 {
+		return ""
+	}
+	return safe(strings.TrimSuffix(names[0], "."), 200)
+}
+
+func text(value any) string {
+	if s, ok := value.(string); ok {
+		return s
+	}
+	return ""
+}
+
+// parseRDAP returns the network name and registrant from an RDAP answer, as "NAME (Owner)".
+func parseRDAP(document map[string]any) string {
+	owner := ""
+	entities, _ := document["entities"].([]any)
+	for _, item := range entities {
+		entity, _ := item.(map[string]any)
+		card, _ := entity["vcardArray"].([]any)
+		if len(card) < 2 {
+			continue
+		}
+		name := ""
+		fields, _ := card[1].([]any)
+		for _, field := range fields {
+			if values, _ := field.([]any); len(values) > 3 && text(values[0]) == "fn" {
+				name = text(values[3])
+				break
+			}
+		}
+		registrant := false
+		roles, _ := entity["roles"].([]any)
+		for _, role := range roles {
+			registrant = registrant || text(role) == "registrant"
+		}
+		if name != "" && (owner == "" || registrant) {
+			owner = name
+		}
+	}
+	network, owner := safe(text(document["name"]), 200), safe(owner, 200)
+	if network != "" && owner != "" {
+		return network + " (" + owner + ")"
+	}
+	return network + owner
+}
+
+func getJSON(url string, timeout time.Duration) (document map[string]any, status int) {
+	request, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return nil, 0
+	}
+	request.Header.Set("User-Agent", "wapper/"+version)
+	request.Header.Set("Accept", "application/json, application/rdap+json")
+	response, err := (&http.Client{Timeout: timeout}).Do(request)
+	if err != nil {
+		return nil, 0
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, response.StatusCode
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil || json.Unmarshal(data, &document) != nil {
+		return nil, response.StatusCode
+	}
+	return document, response.StatusCode
+}
+
+var rdapNetwork = func(address string) string {
+	document, _ := getJSON(rdapURL+address, 5*time.Second)
+	if document == nil {
+		return "" // no network, an address the registries do not know, or a malformed answer
+	}
+	return parseRDAP(document)
+}
+
+func describeHost(address string, online bool) HostInfo {
+	info := HostInfo{RDNS: reverseDNS(address)}
+	if online && isPublic(address) {
+		info.Network = rdapNetwork(address)
+	}
+	info.Provider = classify(info.RDNS, info.Network)
+	return info
+}
+
+// lookupHosts describes every target. `online` allows the registry query, which a third party sees.
+func lookupHosts(targets []Target, online bool) map[string]HostInfo {
+	found := make([]HostInfo, len(targets))
+	limited(len(targets), 32, func(index int) {
+		found[index] = describeHost(targets[index].Address, online && index < maxRDAPHosts)
+	})
+	info := map[string]HostInfo{}
+	for index, target := range targets {
+		info[target.Address] = found[index]
+	}
+	return info
+}

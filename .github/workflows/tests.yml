@@ -9,16 +9,22 @@ permissions:
   contents: read
 
 jobs:
-  unittest:
+  test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.10", "3.12", "3.13"]
+        go: ["1.21", "stable"]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: ${{ matrix.python }}
-      - run: python -W error -m unittest discover -s tests -v
-      - run: pip install . && wapper --version
+          go-version: ${{ matrix.go }}
+      - run: test -z "$(gofmt -l cmd)"
+      - run: go vet ./cmd/...
+      - run: go test -race ./cmd/...
       - run: sh install.sh "$RUNNER_TEMP/bin" && "$RUNNER_TEMP/bin/wapper" 127.0.0.1 -F --quick
+      - name: Build for every system a release ships
+        run: |
+          for target in linux/amd64 linux/arm64 linux/arm linux/386 darwin/amd64 darwin/arm64 windows/amd64 freebsd/amd64; do
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build -o /dev/null ./cmd/wapper
+          done
