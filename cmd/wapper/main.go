@@ -486,7 +486,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	file, err := os.OpenFile(o.output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err == nil {
 		if info, statError := file.Stat(); statError == nil && info.Mode().IsRegular() {
-			file.Chmod(0o600)
+			if file.Chmod(0o600) != nil { // the file of another user, for example
+				fmt.Fprintf(stderr, "wapper: warning: %s may be readable by others\n", o.output)
+			}
 		}
 		_, err = file.WriteString(text + "\n")
 		if closeError := file.Close(); err == nil {
