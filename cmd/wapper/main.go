@@ -481,7 +481,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, text)
 		return code
 	}
-	if err := os.WriteFile(o.output, []byte(text+"\n"), 0o600); err != nil {
+	// The mode given here only counts for a new file, so an older file is closed before the
+	// report goes into it. Devices such as /dev/stdout are left as they are.
+	file, err := os.OpenFile(o.output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err == nil {
+		if info, statError := file.Stat(); statError == nil && info.Mode().IsRegular() {
+			file.Chmod(0o600)
+		}
+		_, err = file.WriteString(text + "\n")
+		if closeError := file.Close(); err == nil {
+			err = closeError
+		}
+	}
+	if err != nil {
 		var pathError *os.PathError
 		if errors.As(err, &pathError) {
 			err = pathError.Err
