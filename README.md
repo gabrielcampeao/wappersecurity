@@ -2,7 +2,7 @@
 
 wapper is a TCP port scanner written in Go for the reconnaissance phase of an authorized penetration test. It finds open ports on a host or a network range and then, without being asked, reads the banner of each service, audits SSH servers, reads TLS certificates, detects VPN services and names the hosting provider behind the address. A list of findings with a severity closes the report. It is one static binary built from the Go standard library alone, and it runs without root.
 
-This is version 0.5.0. nmap does far more, and the roadmap below lists what I plan to add next.
+This is version 0.6.0. nmap does far more, and the roadmap below lists what I plan to add next.
 
 ## Install
 
@@ -39,7 +39,7 @@ $ wapper
 |__/|__/\__,_/ .___/ .___/\___/_/
             /_/   /_/
 
-  TCP port scanner with SSH, TLS, VPN, web, hosting and CVE detection, version 0.5.0
+  TCP port scanner with SSH, TLS, VPN, web, hosting and CVE detection, version 0.6.0
   Scan only systems you own or have written permission to test.
 
 Commands:
@@ -148,7 +148,7 @@ This scan ran against scanme.nmap.org, a host the Nmap project keeps online so p
 
 ```
 $ wapper scanme.nmap.org -F
-wapper 0.5.0 scan report
+wapper 0.6.0 scan report
 
 Host: scanme.nmap.org (45.33.32.156)
   Network: LINODE (Linode)
@@ -173,7 +173,7 @@ This one ran with `--vpn` against a lab on my machine with strongSwan 6.0, OpenV
 
 ```
 $ wapper 127.0.0.1 -p 11943 --vpn
-wapper 0.5.0 scan report
+wapper 0.6.0 scan report
 
 Host: 127.0.0.1
 PORT   STATE     SERVICE  BANNER
