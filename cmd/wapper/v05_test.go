@@ -430,6 +430,11 @@ func TestReviewedArgumentsAndLimits(t *testing.T) {
 	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("the report is readable by others: %v", info.Mode())
 	}
+	os.Chmod(path, 0o644) // a report that is written over an older file is closed too
+	cli(t, "127.0.0.1", "-p", itoa(closedPort(t)), "--quick", "-o", path)
+	if info, _ := os.Stat(path); runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("the report written over an older file is readable by others: %v", info.Mode())
+	}
 }
 
 func TestNoLookupSkipsReverseDNS(t *testing.T) {

@@ -121,7 +121,7 @@ During a long scan a counter on stderr shows how many ports are done. It appears
 
 ## Reports
 
-The report goes to the terminal as text. `-o` writes it to a file, and the name chooses the format: `report.json` for JSON, `report.html` for a page you can open in a browser and attach to a ticket. The HTML page is one file with no scripts and no links to other sites. A new report file can be read only by you (mode 0600), since it lists the weak points of a network.
+The report goes to the terminal as text. `-o` writes it to a file, and the name chooses the format: `report.json` for JSON, `report.html` for a page you can open in a browser and attach to a ticket. The HTML page is one file with no scripts and no links to other sites. The report file can be read only by you (mode 0600, also when it replaces an older file), since it lists the weak points of a network.
 
 ### Comparing two scans
 

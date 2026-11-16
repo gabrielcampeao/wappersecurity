@@ -371,6 +371,7 @@ func TestNoArgumentsPrintsLogoAndCommands(t *testing.T) {
 	hasNot(t, out, "\033[") // no color codes when the output is not a terminal
 	code, out, _ = cli(t, "--version")
 	equal(t, out, "wapper "+version+"\n")
+	equal(t, code, 0)
 	code, out, _ = cli(t, "-h")
 	has(t, out, "-Pn")
 	equal(t, code, 0)

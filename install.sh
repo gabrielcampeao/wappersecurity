@@ -64,8 +64,9 @@ else
     elif command -v sha256 >/dev/null 2>&1; then
         got="$(sha256 -q < "$target/wapper.download")"
     else
-        got="$wanted"
-        echo "install.sh: no SHA-256 tool found, the download was not checked" >&2
+        rm -f "$target/wapper.download"
+        echo "install.sh: no SHA-256 tool found (sha256sum, shasum or sha256), so the download cannot be checked" >&2
+        exit 1
     fi
     if [ -z "$wanted" ] || [ "$got" != "$wanted" ]; then
         rm -f "$target/wapper.download"
