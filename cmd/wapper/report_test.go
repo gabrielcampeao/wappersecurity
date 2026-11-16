@@ -235,6 +235,8 @@ func TestPortNotes(t *testing.T) {
 	equal(t, severityAndText(portNotes(expired, now, true)), [][2]string{
 		{"medium", "the best TLS version offered is the obsolete TLSv1"},
 		{"medium", "TLS certificate expired on 2025-12-01"}})
+	expired.TLS = "SSLv3"
+	equal(t, portNotes(expired, now, true)[0].Severity, "high")
 
 	soon := openPort(443, "https")
 	soon.Cert = &Certificate{Subject: "a", Issuer: "a", Expires: "2026-01-10", SelfSigned: true}

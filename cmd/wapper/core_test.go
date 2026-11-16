@@ -181,6 +181,13 @@ func TestDaysLeft(t *testing.T) {
 func TestDiscovery(t *testing.T) {
 	dead := Target{"192.0.2.1", "192.0.2.1"} // TEST-NET-1, reserved for documentation
 	up := discover([]Target{dead, localhost}, 300*time.Millisecond, 64)
+	if len(up) != 1 {
+		// Say which probe took the dead address for a live one.
+		t.Logf("ping: %v", ping(dead.Address, 300*time.Millisecond))
+		for _, port := range discoveryPorts {
+			t.Logf("port %d: %s", port, scanPort(dead, port, 300*time.Millisecond, false).State)
+		}
+	}
 	equal(t, up, []Target{localhost})
 }
 
