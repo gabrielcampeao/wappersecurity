@@ -18,6 +18,7 @@ const (
 	passiveWait = 500 * time.Millisecond // how long to wait for a service that speaks first
 	maxBanner   = 120
 	minBanner   = 4 // shorter fragments are almost always binary protocol noise
+	retryShare  = 5 // a host is retried when at most one in this many of its ports is silent
 )
 
 var (
@@ -167,7 +168,8 @@ func tlsHandshake(target Target, port int, request []byte, timeout time.Duration
 		reply.version = "TLS"
 	}
 	if len(state.PeerCertificates) > 0 {
-		reply.cert = describeCertificate(state.PeerCertificates[0])
+		// A name check only makes sense when the user scanned a name and not an address.
+		reply.cert = describeCertificate(state.PeerCertificates[0], config.ServerName)
 	}
 	conn.SetWriteDeadline(time.Now().Add(timeout))
 	conn.Write(request)
@@ -263,18 +265,64 @@ func sortResults(results []PortResult, targets []Target) {
 	})
 }
 
+type scanJob struct {
+	target Target
+	port   int
+}
+
 // scan checks every port on every target with a fixed number of workers.
 func scan(targets []Target, ports []int, options ScanOptions) []PortResult {
-	type job struct {
-		target Target
-		port   int
+	list := make([]scanJob, 0, len(targets)*len(ports))
+	for _, target := range targets {
+		for _, port := range ports {
+			list = append(list, scanJob{target, port})
+		}
 	}
+	results := scanJobs(list, options)
+	sortResults(results, targets)
+	return results
+}
+
+// retryFiltered checks again the ports that gave no answer, because a packet lost on the
+// way looks exactly like a firewall. A host where a large share of the ports is silent is
+// behind a filter, and asking again would only double the time, so it is left alone.
+func retryFiltered(results []PortResult, targets []Target, options ScanOptions, retries int) []PortResult {
+	options.Progress = nil
+	for attempt := 0; attempt < retries; attempt++ {
+		scanned, silent := map[string]int{}, map[string]int{}
+		for _, result := range results {
+			scanned[result.Address]++
+			if result.State == "filtered" {
+				silent[result.Address]++
+			}
+		}
+		var again []scanJob
+		at := map[portKey]int{}
+		for index, result := range results {
+			if result.State == "filtered" && silent[result.Address]*retryShare <= scanned[result.Address] {
+				at[portKey{result.Address, result.Port}] = index
+				again = append(again, scanJob{Target{result.Host, result.Address}, result.Port})
+			}
+		}
+		if len(again) == 0 {
+			break
+		}
+		for _, result := range scanJobs(again, options) {
+			results[at[portKey{result.Address, result.Port}]] = result
+		}
+	}
+	return results
+}
+
+// scanJobs runs the given checks with a fixed number of workers, in no particular order.
+func scanJobs(list []scanJob, options ScanOptions) []PortResult {
+	type job = scanJob
 	workers := options.Concurrency
 	if workers < 1 {
 		workers = 1
 	}
 	jobs := make(chan job, workers)
-	results := make([]PortResult, 0, len(targets)*len(ports))
+	results := make([]PortResult, 0, len(list))
 	var lock sync.Mutex
 	var group sync.WaitGroup
 	var done atomic.Int64
@@ -293,14 +341,11 @@ func scan(targets []Target, ports []int, options ScanOptions) []PortResult {
 			}
 		}()
 	}
-	for _, target := range targets {
-		for _, port := range ports {
-			jobs <- job{target, port}
-		}
+	for _, next := range list {
+		jobs <- next
 	}
 	close(jobs)
 	group.Wait()
-	sortResults(results, targets)
 	return results
 }
 

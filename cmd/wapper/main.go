@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,7 +16,7 @@ import (
 )
 
 const (
-	version   = "0.4.1"
+	version   = "0.5.0"
 	fastPorts = 20
 	logoArt   = `
  _      ______ _____  ____  ___  _____
@@ -44,11 +45,13 @@ looks at web pages, detects VPN services, names the hosting provider and looks u
 known CVEs, unless --quick is given.
 
 positional arguments:
-  targets               IP address, CIDR block or host name
+  targets               IP address, range such as 10.0.0.1-50, CIDR block or
+                        host name
 
 options:
   -h, --help            show this help message and exit
   -iL FILE              read targets from FILE
+  --exclude LIST        leave out these targets, separated by commas
   -4                    resolve host names to IPv4 only
   -6                    resolve host names to IPv6 only
   -p PORTS, --ports PORTS
@@ -63,6 +66,8 @@ options:
                         by -T)
   -c CONCURRENCY, --concurrency CONCURRENCY
                         simultaneous connections (default: 256, set by -T)
+  --retries N           ask silent ports again N times, to tell a lost packet
+                        from a firewall (default: 1, set by -T)
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,
@@ -74,7 +79,12 @@ options:
   --all                 also list closed and filtered ports
   --json                print the report as JSON
   -o FILE, --output FILE
-                        write the report to FILE
+                        write the report to FILE. A name that ends in .json or
+                        .html chooses that format
+  --diff FILE           compare with an earlier JSON report and list what
+                        changed
+  --fail-on SEVERITY    exit with 3 when a finding is at least this severe:
+                        high, medium, low or info
   -q, --quiet           do not print the logo
   --version             show the version and exit
 
@@ -84,11 +94,15 @@ options:
 type timing struct {
 	timeout     float64
 	concurrency int
+	retries     int
 }
 
-// -T level -> seconds to wait for each connection and simultaneous connections, as in
-// nmap: 0 is the slowest and quietest, 3 the default, 5 the most aggressive.
-var timings = []timing{{10, 1}, {5, 16}, {3, 64}, {1.5, 256}, {1, 512}, {0.5, 1024}}
+// -T level -> seconds to wait for each connection, simultaneous connections and how often
+// a silent port is asked again, as in nmap: 0 is the slowest and quietest, 3 the default,
+// 5 the most aggressive.
+var timings = []timing{{10, 1, 2}, {5, 16, 2}, {3, 64, 1}, {1.5, 256, 1}, {1, 512, 0}, {0.5, 1024, 0}}
+
+const exitFindings = 3 // --fail-on found something at or above the chosen severity
 
 type options struct {
 	targets                       []string
@@ -100,14 +114,17 @@ type options struct {
 	noLookup, all, json, quiet    bool
 	showVersion, showHelp         bool
 	topGiven, family4, family6    bool
+	exclude, failOn, diff         string
+	retries                       int // -1 until set, then how often silent ports are asked again
 }
 
 var valueOptions = map[string]string{"-p": "ports", "--ports": "ports", "--top": "top", "-T": "timing",
 	"-t": "timeout", "--timeout": "timeout", "-c": "concurrency", "--concurrency": "concurrency",
-	"-o": "output", "--output": "output", "-iL": "file"}
+	"-o": "output", "--output": "output", "-iL": "file", "--exclude": "exclude",
+	"--retries": "retries", "--fail-on": "fail-on", "--diff": "diff"}
 
 func parseArgs(args []string) (*options, error) {
-	o := &options{top: len(commonPorts), timing: 3, network: "ip"}
+	o := &options{top: len(commonPorts), timing: 3, network: "ip", retries: -1}
 	flags := map[string]*bool{"-F": &o.fast, "--fast": &o.fast, "--vpn": &o.vpn, "--quick": &o.quick,
 		"-Pn": &o.noDiscovery, "--no-lookup": &o.noLookup, "--all": &o.all, "--json": &o.json,
 		"-q": &o.quiet, "--quiet": &o.quiet, "--version": &o.showVersion, "-h": &o.showHelp,
@@ -137,6 +154,18 @@ func parseArgs(args []string) (*options, error) {
 		case "concurrency":
 			if o.concurrency, err = strconv.Atoi(value); err != nil || o.concurrency < 1 {
 				return fmt.Errorf("argument -c/--concurrency: must be a whole number greater than zero: %q", value)
+			}
+		case "exclude":
+			o.exclude = value
+		case "diff":
+			o.diff = value
+		case "retries":
+			if o.retries, err = strconv.Atoi(value); err != nil || o.retries < 0 || o.retries > 10 {
+				return fmt.Errorf("argument --retries: must be a whole number from 0 to 10: %q", value)
+			}
+		case "fail-on":
+			if o.failOn = value; severityRank(value) >= len(severities) {
+				return fmt.Errorf("argument --fail-on: invalid choice: %q (choose from %s)", value, strings.Join(severities, ", "))
 			}
 		case "output":
 			o.output = value
@@ -351,6 +380,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	if o.exclude != "" {
+		excluded, err := expandTargets(strings.FieldsFunc(o.exclude, func(r rune) bool { return r == ',' }), o.network)
+		if err != nil {
+			return fail(err)
+		}
+		if targets = excludeTargets(targets, excluded); len(targets) == 0 {
+			return fail(errors.New("--exclude leaves no targets"))
+		}
+	}
+	var previous *jsonReport
+	if o.diff != "" {
+		if previous, err = readReport(o.diff); err != nil {
+			return fail(fmt.Errorf("cannot read %s: %v", o.diff, err))
+		}
+	}
 	if o.vpn {
 		ports = append(ports, vpnTCPPorts...)
 		sort.Ints(ports)
@@ -368,6 +412,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if o.concurrency == 0 {
 		o.concurrency = timings[o.timing].concurrency
 	}
+	if o.retries < 0 {
+		o.retries = timings[o.timing].retries
+	}
 	o.concurrency = fileLimit(o.concurrency)
 	timeout := time.Duration(o.timeout * float64(time.Second))
 
@@ -377,30 +424,53 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	started := time.Now()
-	report := Report{ShowAll: o.all}
+	report := Report{ShowAll: o.all, Ports: ports}
 	if len(targets) > 1 && !o.noDiscovery {
 		up := discover(targets, timeout, o.concurrency)
+		report.Skipped = map[string]bool{}
+		for _, target := range targets {
+			report.Skipped[target.Address] = true
+		}
+		for _, target := range up {
+			delete(report.Skipped, target.Address)
+		}
 		report.Down, targets = len(targets)-len(up), up
 	}
 	scanOptions := ScanOptions{Timeout: timeout, Concurrency: o.concurrency, Banners: !o.quick}
 	if !o.quiet {
 		scanOptions.Progress = progress(stderr, len(targets)*len(ports))
 	}
-	report.Results = scan(targets, ports, scanOptions)
+	report.Results = retryFiltered(scan(targets, ports, scanOptions), targets, scanOptions, o.retries)
 	if !o.quick {
 		detect(o, targets, &report, timeout)
 	}
 	report.Elapsed = time.Since(started).Seconds()
+	if previous != nil {
+		report.Changes = compareReports(previous, report)
+		report.Compared = true
+	}
 
+	code := 0
+	if o.failOn != "" {
+		for _, note := range report.Notes {
+			if severityRank(note.Severity) <= severityRank(o.failOn) {
+				code = exitFindings
+			}
+		}
+	}
 	var text string
-	if o.json {
+	extension := strings.ToLower(filepath.Ext(o.output))
+	switch {
+	case o.json || extension == ".json":
 		text = renderJSON(report)
-	} else {
+	case extension == ".html" || extension == ".htm":
+		text = renderHTML(report)
+	default:
 		text = renderText(report, o.output == "" && useColor(stdout))
 	}
 	if o.output == "" {
 		fmt.Fprintln(stdout, text)
-		return 0
+		return code
 	}
 	if err := os.WriteFile(o.output, []byte(text+"\n"), 0o644); err != nil {
 		var pathError *os.PathError
@@ -411,7 +481,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stderr, "wapper: report written to %s\n", o.output)
-	return 0
+	return code
 }
 
 func main() {
