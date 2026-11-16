@@ -44,12 +44,15 @@ func auditHeaders(head string, secure bool) (findings [][2]string) {
 	}
 	var weak []string
 	for _, cookie := range setCookie.FindAllStringSubmatch(head, -1) {
-		_, attributes, _ := strings.Cut(strings.ToLower(cookie[2]), ";")
+		flags := map[string]bool{} // whole attributes, so "Path=/secure" is not the Secure flag
+		for _, attribute := range strings.Split(strings.ToLower(cookie[2]), ";")[1:] {
+			flags[strings.TrimSpace(attribute)] = true
+		}
 		var lacks []string
-		if !strings.Contains(attributes, "httponly") {
+		if !flags["httponly"] {
 			lacks = append(lacks, "no HttpOnly")
 		}
-		if secure && !strings.Contains(attributes, "secure") {
+		if secure && !flags["secure"] {
 			lacks = append(lacks, "no Secure")
 		}
 		if len(lacks) > 0 && len(weak) < shownCookie {

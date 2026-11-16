@@ -117,6 +117,9 @@ func TestHeadersAndCookies(t *testing.T) {
 		{"low", "cookies set without protection: sid (no HttpOnly, no Secure)"}})
 	_, findings = describePage(html+"X-Frame-Options: DENY\r\nSet-Cookie: mode=insecure; httponly\r\n\r\n", true)
 	equal(t, findings[2], [2]string{"low", "cookies set without protection: mode (no Secure)"})
+	// A flag counts only as an attribute of its own, not as part of a path or domain.
+	_, findings = describePage(html+"X-Frame-Options: DENY\r\nSet-Cookie: sid=1; Path=/secure/httponly\r\n\r\n", true)
+	equal(t, findings[2], [2]string{"low", "cookies set without protection: sid (no HttpOnly, no Secure)"})
 	good := html + "Content-Security-Policy: default-src 'self'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\n" +
 		"Set-Cookie: sid=1; HttpOnly\r\n\r\n"
 	_, findings = describePage(good, false) // over plain HTTP the Secure flag is not asked for
