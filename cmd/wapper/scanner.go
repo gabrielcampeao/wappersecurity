@@ -19,6 +19,9 @@ const (
 	maxBanner   = 120
 	minBanner   = 4 // shorter fragments are almost always binary protocol noise
 	retryShare  = 5 // a host is retried when at most one in this many of its ports is silent
+	// Every checked port stays in memory for the report, about 130 bytes each. This is a
+	// full scan of a /24, and about 2 GB.
+	maxProbes = 1 << 24
 )
 
 var (
@@ -42,6 +45,10 @@ type PortResult struct {
 	Cert    *Certificate
 	HTTP    string // page title, redirect and software of a web server
 }
+
+// rawPrint is true for the ports where a printer prints whatever it receives (JetDirect),
+// so nothing is ever written to them.
+func rawPrint(port int) bool { return port >= 9100 && port <= 9107 }
 
 func nil2ctx() context.Context { return context.Background() }
 
@@ -214,7 +221,7 @@ func scanPort(target Target, port int, timeout time.Duration, banners bool) Port
 	if conn.LocalAddr().String() == conn.RemoteAddr().String() {
 		return finish("closed")
 	}
-	if !banners {
+	if !banners || rawPrint(port) {
 		return finish("open")
 	}
 	if !tlsPorts[port] {
@@ -272,13 +279,9 @@ type scanJob struct {
 
 // scan checks every port on every target with a fixed number of workers.
 func scan(targets []Target, ports []int, options ScanOptions) []PortResult {
-	list := make([]scanJob, 0, len(targets)*len(ports))
-	for _, target := range targets {
-		for _, port := range ports {
-			list = append(list, scanJob{target, port})
-		}
-	}
-	results := scanJobs(list, options)
+	results := scanJobs(len(targets)*len(ports), func(index int) scanJob {
+		return scanJob{targets[index/len(ports)], ports[index%len(ports)]}
+	}, options)
 	sortResults(results, targets)
 	return results
 }
@@ -299,7 +302,9 @@ func retryFiltered(results []PortResult, targets []Target, options ScanOptions, 
 		var again []scanJob
 		at := map[portKey]int{}
 		for index, result := range results {
-			if result.State == "filtered" && silent[result.Address]*retryShare <= scanned[result.Address] {
+			// With only a few ports there is no share to judge by, so they are asked again.
+			few := scanned[result.Address] < retryShare
+			if result.State == "filtered" && (few || silent[result.Address]*retryShare <= scanned[result.Address]) {
 				at[portKey{result.Address, result.Port}] = index
 				again = append(again, scanJob{Target{result.Host, result.Address}, result.Port})
 			}
@@ -307,22 +312,26 @@ func retryFiltered(results []PortResult, targets []Target, options ScanOptions, 
 		if len(again) == 0 {
 			break
 		}
-		for _, result := range scanJobs(again, options) {
+		for _, result := range scanJobs(len(again), func(index int) scanJob { return again[index] }, options) {
 			results[at[portKey{result.Address, result.Port}]] = result
 		}
 	}
 	return results
 }
 
-// scanJobs runs the given checks with a fixed number of workers, in no particular order.
-func scanJobs(list []scanJob, options ScanOptions) []PortResult {
+// scanJobs runs `count` checks with a fixed number of workers, in no particular order.
+// The checks are made one at a time by `at`, so no list of them is held in memory.
+func scanJobs(count int, at func(index int) scanJob, options ScanOptions) []PortResult {
 	type job = scanJob
 	workers := options.Concurrency
+	if workers > count {
+		workers = count
+	}
 	if workers < 1 {
 		workers = 1
 	}
 	jobs := make(chan job, workers)
-	results := make([]PortResult, 0, len(list))
+	results := make([]PortResult, 0, count)
 	var lock sync.Mutex
 	var group sync.WaitGroup
 	var done atomic.Int64
@@ -341,8 +350,8 @@ func scanJobs(list []scanJob, options ScanOptions) []PortResult {
 			}
 		}()
 	}
-	for _, next := range list {
-		jobs <- next
+	for index := 0; index < count; index++ {
+		jobs <- at(index)
 	}
 	close(jobs)
 	group.Wait()

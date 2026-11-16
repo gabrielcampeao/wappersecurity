@@ -41,8 +41,9 @@ SSH, TLS, VPN, web, hosting provider and CVE detection run on their own for ever
 	help   = usage + `
 
 Asynchronous TCP port scanner. Every scan also grabs banners, audits SSH and TLS,
-looks at web pages, detects VPN services, names the hosting provider and looks up
-known CVEs, unless --quick is given.
+looks at web pages and their headers, checks for exposed files and services
+without authentication, detects VPN services, names the hosting provider and
+looks up known CVEs, unless --quick is given.
 
 positional arguments:
   targets               IP address, range such as 10.0.0.1-50, CIDR block or
@@ -74,8 +75,8 @@ options:
                         web, hosting or CVE detection
   -Pn                   scan every host, also those that look down (discovery
                         runs for two or more hosts)
-  --no-lookup           send nothing to third parties: no address registry
-                        (RDAP) and no CVE database
+  --no-lookup           send nothing to third parties: no reverse DNS, no
+                        address registry (RDAP) and no CVE database
   --all                 also list closed and filtered ports
   --json                print the report as JSON
   -o FILE, --output FILE
@@ -147,13 +148,13 @@ func parseArgs(args []string) (*options, error) {
 				return fmt.Errorf("argument -T: invalid choice: %q (choose from 0 to 5)", value)
 			}
 		case "timeout":
-			// !(x > 0) also rejects NaN
-			if o.timeout, err = strconv.ParseFloat(value, 64); err != nil || !(o.timeout > 0) || o.timeout > 3600 {
-				return fmt.Errorf("argument -t/--timeout: must be a number of seconds greater than zero: %q", value)
+			// !(x >= ...) also rejects NaN
+			if o.timeout, err = strconv.ParseFloat(value, 64); err != nil || !(o.timeout >= 0.001) || o.timeout > 3600 {
+				return fmt.Errorf("argument -t/--timeout: must be a number of seconds from 0.001 to 3600: %q", value)
 			}
 		case "concurrency":
-			if o.concurrency, err = strconv.Atoi(value); err != nil || o.concurrency < 1 {
-				return fmt.Errorf("argument -c/--concurrency: must be a whole number greater than zero: %q", value)
+			if o.concurrency, err = strconv.Atoi(value); err != nil || o.concurrency < 1 || o.concurrency > 65535 {
+				return fmt.Errorf("argument -c/--concurrency: must be a whole number from 1 to 65535: %q", value)
 			}
 		case "exclude":
 			o.exclude = value
@@ -192,7 +193,7 @@ func parseArgs(args []string) (*options, error) {
 		if strings.HasPrefix(arg, "--") {
 			name, value, attached = strings.Cut(arg, "=")
 		} else if _, ok := valueOptions[arg]; !ok && len(arg) > 2 {
-			name, value, attached = arg[:2], arg[2:], true // "-p80", "-p-", "-T4"
+			name, value, attached = arg[:2], strings.TrimPrefix(arg[2:], "="), true // "-p80", "-p-", "-T4", "-o=x"
 		}
 		if _, ok := valueOptions[name]; !ok {
 			return nil, fmt.Errorf("unrecognized argument: %s", arg)
@@ -221,6 +222,8 @@ func parseArgs(args []string) (*options, error) {
 		return nil, errors.New("-4 and -6 cannot be combined")
 	case o.vpn && o.quick:
 		return nil, errors.New("--vpn needs banners, so it cannot be combined with --quick")
+	case o.failOn != "" && o.quick:
+		return nil, errors.New("--fail-on needs findings, so it cannot be combined with --quick")
 	}
 	if o.fast {
 		o.top = fastPorts
@@ -302,6 +305,8 @@ func detect(o *options, targets []Target, report *Report, timeout time.Duration)
 	for _, found := range append(audits, pages...) {
 		extra = append(extra, found...)
 	}
+	checked, judged := runChecks(results, timeout, o.concurrency)
+	extra = append(extra, checked...)
 	covered := map[portKey]bool{}
 	if !o.noLookup {
 		var known []Note
@@ -309,7 +314,7 @@ func detect(o *options, targets []Target, report *Report, timeout time.Duration)
 		extra = append(extra, known...)
 	}
 	report.Results = results
-	report.Notes = collectNotes(results, report.Findings, extra, covered)
+	report.Notes = withoutGuesses(collectNotes(results, report.Findings, extra, covered), results, judged)
 
 	// Only hosts that answered are worth describing.
 	alive := map[string]bool{}
@@ -436,6 +441,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		report.Down, targets = len(targets)-len(up), up
 	}
+	if int64(len(targets))*int64(len(ports)) > maxProbes {
+		return fail(fmt.Errorf("%d hosts and %d ports are more than %d checks; scan fewer hosts or ports at a time",
+			len(targets), len(ports), maxProbes))
+	}
 	scanOptions := ScanOptions{Timeout: timeout, Concurrency: o.concurrency, Banners: !o.quick}
 	if !o.quiet {
 		scanOptions.Progress = progress(stderr, len(targets)*len(ports))
@@ -472,7 +481,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, text)
 		return code
 	}
-	if err := os.WriteFile(o.output, []byte(text+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(o.output, []byte(text+"\n"), 0o600); err != nil {
 		var pathError *os.PathError
 		if errors.As(err, &pathError) {
 			err = pathError.Err

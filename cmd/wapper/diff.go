@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 )
 
 // Change is one difference between an earlier report and this scan.
@@ -57,9 +59,11 @@ func compareReports(old *jsonReport, current Report) []Change {
 	}
 	changes := []Change{}
 	scanned := map[string]bool{}
+	looked := map[portKey]bool{}
 	for _, result := range current.Results {
 		scanned[result.Address] = true
 		key := portKey{result.Address, result.Port}
+		looked[key] = true
 		where := fmt.Sprintf("%d/tcp", result.Port)
 		was, wasOpen := before[key]
 		switch {
@@ -94,6 +98,11 @@ func compareReports(old *jsonReport, current Report) []Change {
 			}
 		}
 		for key := range oldFindings {
+			port, transport, _ := strings.Cut(key.Where, "/")
+			number, _ := strconv.Atoi(port)
+			if transport == "tcp" && !looked[portKey{key.Address, number}] && !(current.Skipped[key.Address] && wanted[number]) {
+				continue // this scan did not look at the port, so it cannot say
+			}
 			if !seen[key] && (scanned[key.Address] || current.Skipped[key.Address]) {
 				changes = append(changes, Change{"resolved", key.Address, key.Where, key.Text})
 			}

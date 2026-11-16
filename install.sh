@@ -24,21 +24,52 @@ else
            exit 1 ;;
     esac
     asset="wapper-$system-$machine"
-    url="https://github.com/$repository/releases/latest/download/$asset"
+    base="https://github.com/$repository/releases/latest/download"
+    url="$base/$asset"
     echo "Go not found, downloading $asset from the latest release"
-    # The GitHub CLI comes first because it also works while the repository is private.
-    if command -v gh >/dev/null 2>&1 &&
-        gh release download --repo "$repository" --pattern "$asset" --output "$target/wapper.download" --clobber 2>/dev/null; then
-        :
-    elif command -v curl >/dev/null 2>&1 && curl -fsSL -o "$target/wapper.download" "$url" 2>/dev/null; then
-        :
-    elif command -v wget >/dev/null 2>&1 && wget -q -O "$target/wapper.download" "$url" 2>/dev/null; then
-        :
-    else
+    # fetch NAME FILE downloads one file of the latest release. The GitHub CLI comes first
+    # because it also works while the repository is private.
+    fetch() {
+        if command -v gh >/dev/null 2>&1 &&
+            gh release download --repo "$repository" --pattern "$1" --output "$2" --clobber 2>/dev/null; then
+            :
+        elif command -v curl >/dev/null 2>&1 && curl -fsSL -o "$2" "$base/$1" 2>/dev/null; then
+            :
+        elif command -v wget >/dev/null 2>&1 && wget -q -O "$2" "$base/$1" 2>/dev/null; then
+            :
+        else
+            return 1
+        fi
+    }
+    if ! fetch "$asset" "$target/wapper.download"; then
         rm -f "$target/wapper.download"
         echo "install.sh: could not download $url" >&2
         echo "Install Go and run this again. If the repository is private, the GitHub CLI" >&2
         echo "also works: install gh, run \"gh auth login\" and run this again." >&2
+        exit 1
+    fi
+    # The release lists the SHA-256 of every binary. Comparing catches a download that was
+    # cut short or changed on the way.
+    if ! fetch SHA256SUMS "$target/wapper.sums"; then
+        rm -f "$target/wapper.download" "$target/wapper.sums"
+        echo "install.sh: could not download the checksums of the release" >&2
+        exit 1
+    fi
+    wanted="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1 }' "$target/wapper.sums")"
+    rm -f "$target/wapper.sums"
+    if command -v sha256sum >/dev/null 2>&1; then
+        got="$(sha256sum < "$target/wapper.download" | cut -d' ' -f1)"
+    elif command -v shasum >/dev/null 2>&1; then
+        got="$(shasum -a 256 < "$target/wapper.download" | cut -d' ' -f1)"
+    elif command -v sha256 >/dev/null 2>&1; then
+        got="$(sha256 -q < "$target/wapper.download")"
+    else
+        got="$wanted"
+        echo "install.sh: no SHA-256 tool found, the download was not checked" >&2
+    fi
+    if [ -z "$wanted" ] || [ "$got" != "$wanted" ]; then
+        rm -f "$target/wapper.download"
+        echo "install.sh: the checksum of $asset does not match the release" >&2
         exit 1
     fi
     chmod +x "$target/wapper.download"
