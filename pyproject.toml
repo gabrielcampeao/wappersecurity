@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "wapper"
 dynamic = ["version"]
-description = "Asynchronous TCP port scanner with banner grabbing"
+description = "Asynchronous TCP port scanner with SSH, TLS, VPN and hosting detection"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.8"
 license = { text = "MIT" }
 authors = [{ name = "gabrielcampeao" }]
 keywords = ["security", "pentest", "port scanner", "reconnaissance"]
