@@ -12,6 +12,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,21 +39,33 @@ func TestCounter(t *testing.T) {
 }
 
 func TestNoProgressAfterCtrlC(t *testing.T) {
-	// Three slow services are still being read when the closed port, done first, brings Ctrl+C.
+	// Ctrl+C comes once the closed port is done and the three slow services are being read.
+	// Waiting for both matters: a check that has not started when Ctrl+C comes is skipped,
+	// and on Linux a closed port answers before the other workers have even started.
+	stop := make(chan struct{})
+	var calls, reading atomic.Int32
+	var once sync.Once
+	ctrlC := func() {
+		if calls.Load() >= 1 && reading.Load() == 3 {
+			once.Do(func() { close(stop) })
+		}
+	}
 	slow := func(conn net.Conn) {
+		reading.Add(1)
+		ctrlC()
 		time.Sleep(300 * time.Millisecond)
 		conn.Write([]byte("220 slow\r\n"))
 		conn.Close()
 	}
 	ports := []int{closedPort(t), serve(t, slow), serve(t, slow), serve(t, slow)}
-	stop := make(chan struct{})
-	var calls atomic.Int32
 	results := scan([]Target{localhost}, ports, ScanOptions{Timeout: second, Concurrency: 4, Banners: true, Stop: stop,
 		Progress: func(int) {
-			if calls.Add(1) == 1 {
-				close(stop)
-			}
+			calls.Add(1)
+			ctrlC()
 		}})
+	if !stopped(stop) {
+		t.Fatal("Ctrl+C never came, so the test proves nothing")
+	}
 	banners := 0
 	for _, result := range results {
 		if result.Banner == "220 slow" {
