@@ -137,7 +137,7 @@ func TestAnAnswerReplacesTheGuessFromThePortNumber(t *testing.T) {
 	redis := textService(t, "redis", map[string]string{"PING": "+PONG\r\n"})
 	silent := textService(t, "mongodb", nil)
 	results := []PortResult{redis, silent}
-	extra, judged := runChecks(results, second, 4)
+	extra, judged := runChecks(nil, results, second, 4)
 	notes := withoutGuesses(collectNotes(results, nil, extra, nil), results, judged)
 	equal(t, severityAndText(notes), [][2]string{
 		{"high", "Redis answers without a password; its data can be read and changed"},

@@ -47,6 +47,7 @@ Everything lives in `cmd/wapper`, as one Go package.
 * `web.go` requests the front page of web servers and summarizes the answer.
 * `checks.go` asks services whether they let anyone in and web servers for files served by mistake.
 * `cve.go` maps banners to product names and asks the CVE database about each version.
+* `cvebuiltin.go` matches a version against the CVE data compiled into wapper, which `cvedata.go` holds. `tools/cvedata` writes that file.
 * `notes.go` turns what the other modules observed into findings with a severity.
 * `report.go` renders results as text or JSON, and `html.go` as an HTML page.
 * `diff.go` compares a scan with an earlier report.
@@ -75,9 +76,21 @@ Which database: the NVD API answered 503 when I tried it and limits anonymous cl
 
 For each version wapper sends three small queries: the total, the number exploited in the wild, and the three entries with the highest EPSS. One query for everything would be simpler, but the full answer for Apache 2.4.7 is 600 KB. When the database has no entry for a patch release such as 6.6.1, the query is repeated for 6.6. A 404 means nothing is known and any other failure means the database could not be asked, and only the first is treated as an answer.
 
-Severity is high when a CVE of that version is exploited in the wild, medium when one of the three named has a CVSS of 7 or more, and low otherwise. The old table stays as the fallback for `--no-lookup` and for when the database is unreachable, and it is left out for any port the database answered for, so nothing is reported twice.
+Severity is high when a CVE of that version is exploited in the wild, medium when one of the three named has a CVSS of 7 or more, and low otherwise. Where the database gives no answer, the CVE data built into wapper does (see below). The old table is the last resort, for a version neither source knows, and it is left out for any port one of them answered for, so nothing is reported twice.
 
 What this does not do: it trusts the version in the banner, which distributions keep while they patch, and it trusts the matching of the database, which listed a 2017 CVE of another product for MariaDB 10.6.28. Every finding says to confirm it. It was checked against a real Apache 2.4.49 in a container, where CVE-2021-41773 came first, and against nginx 1.30.5, which gave no finding.
+
+### Built-in CVE data
+
+The online database answers only when wapper may and can reach it, and only for 20 versions a run. Everything else used to fall back on a list of six flaws, which aged with every release. wapper now carries the CVEs of the 13 products it recognises, as the NVD records them.
+
+Where the data comes from: the NVD for the affected versions and the CVSS score, since it is the source the others copy and it gives version ranges rather than single versions; the CISA catalog for the CVEs known to be exploited; FIRST for the EPSS score that ranks them, the same order the online database uses. All three are public and need no key. A CVE that names the product only as the platform another product runs on is left out, which avoids the kind of wrong match the online database made for MariaDB.
+
+How it gets into the binary: `tools/cvedata` writes it as Go source, `cvedata.go`, one CVE per line. The audit tests forbid the `embed` package, and generated source keeps that rule while still putting the data in the binary, with nothing to read at run time. Version numbers such as 1.3.1.1 look like addresses, so the address check of the audit tests skips this file, and `TestBuiltinCVEData` checks instead that each of its strings is a CVE identifier or a version range.
+
+How it stays current: the tool is run by hand before a release, and no automation changes the repository on its own. It runs on the machine of the maintainer, not of the user, so the promise that wapper talks to two services and writes one file still holds. The tool refuses data in which a product loses more than a tenth of its CVEs, which is what a partial answer of the NVD during an outage looks like, and it prints the new CVEs, the ones newly known to be exploited and the ones removed. wapper warns when the data it used is more than 30 days old, which is the reminder to run it again.
+
+Versions compare as numbers, with letters after numbers (OpenSSL 1.1.1k after 1.1.1) and release candidates before the release. Two cleanups match the NVD to what banners show: the `p1` of OpenSSH and the date suffix of Jetty are dropped.
 
 ### Retries
 
@@ -88,6 +101,12 @@ A lost packet and a firewall look the same from outside: no answer. Scanners tha
 The earlier report is the JSON file wapper wrote, so no database or state folder is involved. Three rules keep the comparison honest. A port is only called closed when this scan looked at it. A host that discovery found down counts as scanned, so the ports it had open are reported as closed, which was a bug in the first draft: the host that disappeared was the one change the comparison did not show. Findings are compared only when this run looked for findings.
 
 Text from the old file is cleaned of control characters like text from the network, since the file may come from someone else.
+
+### Ctrl+C
+
+Up to 0.6.0 Ctrl+C ended the process at once, and a long scan lost everything it had found. Now the first Ctrl+C closes a channel that every worker pool checks before it starts a job: the port scan, the retries, host discovery and each detection step. The jobs under way finish, since each is bounded by the timeout, and the report is written from what they returned. A second Ctrl+C still ends the process at once, for when a slow check is not worth the wait.
+
+The report says where the run stopped, and the rules for comparing scans take it into account. A port that was never checked is not in the report, so it is not called closed. A run stopped during detection does not call any finding resolved. A run stopped before any port was checked writes nothing, so that an empty file does not replace an earlier report. The exit code is 130 whatever was found, because a pipeline should not pass or fail on half a scan.
 
 ### HTML report
 
@@ -147,7 +166,7 @@ When scanning localhost, the kernel can pick the scanned port as the source port
 
 ### TLS
 
-The scanner tries TLS on ports that normally carry it, on ports that stay silent, and on ports that answer a plain request with HTTP 400. The TLS configuration accepts any certificate, every cipher suite and versions back to TLS 1.0, because the scanner wants to observe the service and has no reason to trust it. Go has no SSL 3.0 and no SSL 2.0. For servers stuck there, `legacy.go` sends a ClientHello by hand, in the SSL 3.0 record format and without extensions, and reads the version in the answer. A second probe sends an SSL 2.0 hello. Neither needs cryptography, since the version is known before any key is exchanged. They only run when the failed handshake looked like TLS or the port normally carries it, so a silent port costs no extra wait. Both were checked against OpenSSL 1.0.1e servers limited to SSL 3.0, TLS 1.0 and SSL 2.0. Certificate fields are read by `cert.py`.
+The scanner tries TLS on ports that normally carry it, on ports that stay silent, and on ports that answer a plain request with HTTP 400. The TLS configuration accepts any certificate, every cipher suite and versions back to TLS 1.0, because the scanner wants to observe the service and has no reason to trust it. Go has no SSL 3.0 and no SSL 2.0. For servers stuck there, `legacy.go` sends a ClientHello by hand, in the SSL 3.0 record format and without extensions, and reads the version in the answer. A second probe sends an SSL 2.0 hello. Neither needs cryptography, since the version is known before any key is exchanged. They only run when the failed handshake looked like TLS or the port normally carries it, so a silent port costs no extra wait. Both were checked against OpenSSL 1.0.1e servers limited to SSL 3.0, TLS 1.0 and SSL 2.0. Certificate fields are read by `cert.go`.
 
 ### VPN probes
 
@@ -166,7 +185,7 @@ Color is used only when the stream is a terminal and `NO_COLOR` is unset. During
 
 ### Exit codes
 
-0 for a finished scan, 1 when the report file cannot be written, 2 for invalid arguments, 130 on Ctrl+C, 141 when the reader of a pipe leaves early.
+0 for a finished scan, 1 when the report file cannot be written, 2 for invalid arguments, 130 on Ctrl+C (after the partial report is written), 141 when the reader of a pipe leaves early.
 
 ## Testing
 
@@ -174,7 +193,7 @@ The test suite runs against real listeners on 127.0.0.1: one that speaks first, 
 
 Three things were checked by hand. The filtered state needs a host that drops packets, so it was tested against an unroutable address. The IKE, OpenVPN and PPTP probes were run against strongSwan 6.0, OpenVPN 2.6 and pptpd in containers, where strongSwan logged the IKEv2 request as a valid `IKE_SA_INIT` and completed the exchange. The colored output was checked in a pseudo terminal.
 
-The suite has 80 tests and five fuzz tests, and covers 93 percent of the statements. It runs with the race detector. The fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python. Every change runs the suite on Linux, macOS, Windows and FreeBSD. The Windows build has its own code for three things the other systems share: telling a refused connection from a filtered one, the ICMP ping, and switching the console to ANSI colors.
+The suite has 138 tests and seven fuzz tests, and covers 97 percent of the statements of wapper. Eight of the tests cover `tools/cvedata` against simulated NVD, CISA and EPSS servers. It runs with the race detector. Five fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The other two check properties: the header lookup that replaced a regular expression after 0.6.0 gives the same answer as the expression for any response (2.5 million inputs), and the order of addresses in `--diff` never contradicts itself, which sorting needs. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python. Every change runs the suite on Linux, macOS, Windows and FreeBSD. The Windows build has its own code for three things the other systems share: telling a refused connection from a filtered one, the ICMP ping, and switching the console to ANSI colors.
 
 ## Review notes for 0.3.0
 

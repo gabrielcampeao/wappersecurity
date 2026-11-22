@@ -30,12 +30,15 @@ td.mono, .about code { font-family: ui-monospace, monospace; font-size: 0.9em; o
 .high { background: #ffebe9; color: #cf222e; } .medium { background: #fff8c5; color: #9a6700; }
 .low, .info { background: #eaeef2; color: #57606a; }
 .totals span { display: inline-block; margin-right: 1.5rem; }
+.partial { background: #fff8c5; color: #6f4e00; padding: 0.4rem 0.6rem; border-radius: 0.3rem; }
 </style>
 </head>
 <body>
 <h1>wapper scan report</h1>
 <p class="meta">wapper {{.Version}}, {{.When}}, {{printf "%.2f" .Elapsed}} seconds</p>
 <p class="totals"><span>{{.HostText}}</span><span class="open">{{.Open}} open</span><span class="closed">{{.Closed}} closed</span><span class="filtered">{{.Filtered}} filtered</span>{{if .Detection}}<span>{{.FindingText}}</span>{{end}}{{if .DownText}}<span>{{.DownText}}</span>{{end}}</p>
+{{if .Partial}}<p class="partial">{{.Partial}}</p>{{end}}
+{{if .CVEData}}<p class="meta">{{.CVEData}}</p>{{end}}
 {{if .Compared}}<h2>Changes since the earlier report</h2>
 {{if .Changes}}<table><tr><th>Change</th><th>Address</th><th>Port</th><th>Detail</th></tr>
 {{range .Changes}}<tr><td>{{.Kind}}</td><td class="mono">{{.Address}}</td><td class="mono">{{.Where}}</td><td class="mono">{{.Detail}}</td></tr>
@@ -77,7 +80,8 @@ type htmlData struct {
 	Elapsed                float64
 	Open, Closed, Filtered int
 	HostText, FindingText  string
-	DownText               string
+	DownText, Partial      string
+	CVEData                string
 	Detection, Compared    bool
 	Changes                []Change
 	Hosts                  []htmlHost
@@ -90,6 +94,12 @@ func renderHTML(report Report) string {
 		FindingText: count(len(report.Notes), "finding"), Compared: report.Compared, Changes: report.Changes}
 	if report.Down > 0 {
 		data.DownText = count(report.Down, "host") + " did not answer"
+	}
+	if report.Interrupted != nil {
+		data.Partial = report.Interrupted.String()
+	}
+	if report.CVEData != "" {
+		data.CVEData = cveDataLine(report.CVEData)
 	}
 	for _, result := range report.Results {
 		switch result.State {

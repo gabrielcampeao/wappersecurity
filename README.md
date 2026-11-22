@@ -142,6 +142,19 @@ The comparison lists ports that opened or closed, banners that changed, hosts th
 
 `--fail-on` makes the exit code say what was found. `wapper 10.0.0.5 --fail-on high` exits with 3 when a finding is rated high, and with 0 otherwise. The severities are `high`, `medium`, `low` and `info`, and the code is set for the chosen one and everything above it.
 
+### Stopping a scan early
+
+Ctrl+C stops a scan without losing what it found. No new check starts, the checks under way finish, and the report of the ports checked so far is printed or written to the `-o` file as usual. A line at the end says that the report is partial and how far the scan got:
+
+```
+Scanned 1 host and 39320 ports in 3.51s: 6 open, 39313 closed, 1 filtered.
+Interrupted with Ctrl+C during the port scan after 39320 of 65535 ports, before any detection ran. This report is partial.
+```
+
+The JSON report then has an `interrupted` field with the stage, the ports checked and the ports planned. Press Ctrl+C a second time to quit at once, without a report.
+
+After a partial report wapper exits with 130, also with `--fail-on`, because an incomplete scan should neither pass nor fail a pipeline. When no port was checked yet, nothing is written, so an older file of the same name stays as it was. A run stopped during detection never reports a finding as resolved in `--diff`, since the check that would have found it again may be the one that was stopped. Given a partial report as the earlier one, `--diff` warns that the changes may be incomplete.
+
 ## Examples
 
 This scan ran against scanme.nmap.org, a host the Nmap project keeps online so people can test scanners. Nothing besides the target and `-F` was asked for: the hosting provider, the page title and the SSH findings came on their own.
@@ -240,9 +253,17 @@ wapper then asks the server for five files that are served by mistake more often
 
 When a banner names a product and a version, wapper asks the public CVE database of Shodan (cvedb.shodan.io) what is recorded for it. The finding gives the number of CVEs, how many of them are known to be exploited in the wild, and the three most likely to be exploited with their CVSS scores. A version with an exploited CVE is rated high. wapper recognises OpenSSH, Dropbear, Apache httpd, nginx, OpenResty, lighttpd, Jetty, OpenSSL, PHP, vsFTPd, ProFTPD, Exim and MariaDB.
 
-The query carries the product and the version, never the address of the target. `--no-lookup` turns it off, and then a short list built into wapper covers the best known cases: OpenSSH (CVE-2024-6387 and CVE-2018-15473), Apache 2.4.49 and 2.4.50, vsFTPd 2.3.4, ProFTPD 1.3.5 and Exim 4.87 to 4.91. The same list is used when the database cannot be reached. One run asks about at most 20 different versions.
+The query carries the product and the version, never the address of the target. One run asks about at most 20 different versions.
 
-Read these findings as leads. Distributions patch old versions without changing the number, so the OpenSSH 6.6.1 of an Ubuntu server may have most of its CVEs fixed. The database also matches by version alone, and now and then it lists a CVE that belongs to another product built on the one you scanned.
+wapper also carries CVE data of its own, compiled into the binary: every CVE the NVD lists for those 13 products, about 2,200, with the versions each one affects, its CVSS score, its EPSS score and whether CISA lists it as exploited. It answers wherever the online database does not: with `--no-lookup`, when the database cannot be reached or knows nothing of a version, and for the versions past the limit of 20. Reading it sends nothing anywhere. The report then says so and gives the date of the data:
+
+```
+Some CVE findings come from the data built into wapper, from 2026-11-22.
+```
+
+To refresh it, run `go run ./tools/cvedata` before a release. It downloads the NVD, the CISA catalog of known exploited vulnerabilities and the EPSS scores of FIRST, rewrites `cmd/wapper/cvedata.go` and prints what changed; then run the tests. wapper warns when the data it uses is more than 30 days old. A short list of the best known flaws stays as the last resort, for a version neither source knows.
+
+Read these findings as leads. Distributions patch old versions without changing the number, so the OpenSSH 6.6.1 of an Ubuntu server may have most of its CVEs fixed. The online database also matches by version alone, and now and then it lists a CVE that belongs to another product built on the one you scanned. The built-in data uses the version ranges of the NVD instead and leaves out CVEs that name the product only as the platform of another one, so the two sources can give different counts.
 
 ### Exposed services
 
@@ -274,13 +295,13 @@ A security tool runs with your access against systems you are responsible for, s
 * Without that option it also asks two public services: rdap.org for the owner of an address and cvedb.shodan.io for the CVEs of a version. The first receives the address, the second a product name and a version.
 * What it sends to a target only reads: connections, handshakes, GET requests, a Redis `PING`, a memcached `version` and an FTP login as `anonymous`. It never guesses a password and never writes to a service. Printer ports 9100 to 9107 receive nothing.
 * It sends no usage data and checks for no updates.
-* It writes one file, the report you name with `-o`, and reads the files you name with `-iL` and `--diff`.
+* It writes one file, the report you name with `-o`, and reads the files you name with `-iL` and `--diff`. Its CVE data is compiled in, so it reads no data file and downloads none.
 * It starts no other program.
 * It is built from the Go standard library alone. `go.mod` lists no dependency.
 
 Tests in `audit_test.go` hold the code to this. They fail when a source file names a host other than those two, contains an IP address outside the reserved ranges, imports the packages that run programs or load code, writes a file anywhere else, or when `go.mod` gains a dependency. I also traced the binary with strace during a scan: with `--no-lookup` it reached only the target, and with lookups on it reached the local DNS resolver and the two addresses of cvedb.shodan.io besides. It opened no file for writing and started no process.
 
-The workflows pin every action to a commit, and each change is checked with govulncheck. Every release comes with `SHA256SUMS`.
+The workflows pin every action to a commit, and each change is checked with govulncheck. Every release comes with `SHA256SUMS`. The CVE data is built by `tools/cvedata`, run by hand, which is the only program that talks to the NVD, CISA and FIRST.
 
 ## Limits
 
@@ -299,14 +320,16 @@ The workflows pin every action to a commit, and each change is checked with govu
 1. UDP port scanning
 2. SYN scanning for users who run as root
 3. Version fingerprints for more services
-4. The affected version ranges of each CVE, to say which ones a patch release already fixed
+4. Version ranges for the online CVE database too, as the built-in data already has them
 5. Resuming a scan that was interrupted
 
 ## Tests
 
 ```
-go test -race ./cmd/...
+go test -race ./cmd/... ./tools/...
 ```
+
+To rebuild the CVE data: `go run ./tools/cvedata`. It takes about two minutes, or a few seconds with an NVD API key in `NVD_API_KEY`.
 
 The tests start real listeners on localhost and scan them, including TLS servers with a certificate created in the test. Fuzz tests feed random bytes to every parser that reads data from the network. The tests need no network access and no packages besides Go.
 

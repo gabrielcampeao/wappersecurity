@@ -54,6 +54,11 @@ func TestNoHiddenAddresses(t *testing.T) {
 	allowed := regexp.MustCompile(`^(100\.64\.|192\.0\.|198\.18\.|198\.51\.100\.|203\.0\.113\.|240\.|10\.0\.0\.|192\.168\.1\.)`)
 	address := regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b`)
 	for name, text := range sources(t) {
+		if name == "cvedata.go" {
+			// Version numbers such as 1.3.1.1 look like addresses. TestBuiltinCVEData checks
+			// that every string in this generated file is a CVE identifier or a version range.
+			continue
+		}
 		for _, found := range address.FindAllString(text, -1) {
 			if !allowed.MatchString(found) {
 				t.Errorf("%s contains the address %s", name, found)

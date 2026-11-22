@@ -177,6 +177,12 @@ type portKey struct {
 	port    int
 }
 
+// wherePort returns the port number of a place such as "22/tcp", or 0.
+func wherePort(where string) int {
+	number, _ := strconv.Atoi(strings.SplitN(where, "/", 2)[0])
+	return number
+}
+
 // collectNotes returns all findings, most severe first and then by port. `covered` holds
 // the ports the CVE database answered for: the built in list is left out there.
 func collectNotes(results []PortResult, findings []VpnFinding, extra []Note, covered map[portKey]bool) []Note {
@@ -189,15 +195,11 @@ func collectNotes(results []PortResult, findings []VpnFinding, extra []Note, cov
 		notes = append(notes, vpnNotes(finding)...)
 	}
 	notes = append(notes, extra...)
-	port := func(note Note) int {
-		number, _ := strconv.Atoi(strings.SplitN(note.Where, "/", 2)[0])
-		return number
-	}
 	sort.SliceStable(notes, func(a, b int) bool {
 		if ra, rb := severityRank(notes[a].Severity), severityRank(notes[b].Severity); ra != rb {
 			return ra < rb
 		}
-		if pa, pb := port(notes[a]), port(notes[b]); pa != pb {
+		if pa, pb := wherePort(notes[a].Where), wherePort(notes[b].Where); pa != pb {
 			return pa < pb
 		}
 		return notes[a].Text < notes[b].Text

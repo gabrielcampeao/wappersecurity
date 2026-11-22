@@ -103,7 +103,10 @@ type timing struct {
 // 5 the most aggressive.
 var timings = []timing{{10, 1, 2}, {5, 16, 2}, {3, 64, 1}, {1.5, 256, 1}, {1, 512, 0}, {0.5, 1024, 0}}
 
-const exitFindings = 3 // --fail-on found something at or above the chosen severity
+const (
+	exitFindings    = 3   // --fail-on found something at or above the chosen severity
+	exitInterrupted = 130 // Ctrl+C, as a shell reports a process stopped by SIGINT
+)
 
 type options struct {
 	targets                       []string
@@ -260,6 +263,12 @@ func progress(stderr io.Writer, total int) func(int) {
 	if !isTerminal(stderr) {
 		return nil
 	}
+	return counter(stderr, total, 500*time.Millisecond)
+}
+
+// counter shows how many of `total` ports are done, at most once per `every`, and erases
+// itself when all of them are.
+func counter(stderr io.Writer, total int, every time.Duration) func(int) {
 	var lock sync.Mutex
 	last := time.Now()
 	return func(done int) {
@@ -267,16 +276,17 @@ func progress(stderr io.Writer, total int) func(int) {
 		defer lock.Unlock()
 		if done == total {
 			fmt.Fprint(stderr, "\r\033[K") // erase the counter
-		} else if time.Since(last) >= 500*time.Millisecond {
+		} else if time.Since(last) >= every {
 			last = time.Now()
 			fmt.Fprintf(stderr, "\r  %d/%d ports (%d%%)", done, total, 100*done/total)
 		}
 	}
 }
 
-// detect runs every detection on the open ports.
-func detect(o *options, targets []Target, report *Report, timeout time.Duration) {
-	report.Findings = detectVPN(targets, report.Results, timeout, o.concurrency)
+// detect runs every detection on the open ports. Once `stop` is closed no new check
+// starts, and what the checks under way find still goes into the report.
+func detect(o *options, targets []Target, report *Report, timeout time.Duration, stop <-chan struct{}) {
+	report.Findings = detectVPN(stop, targets, report.Results, timeout, o.concurrency)
 	results := labelServices(report.Results, report.Findings)
 
 	var servers, sites []int
@@ -292,7 +302,7 @@ func detect(o *options, targets []Target, report *Report, timeout time.Duration)
 	}
 	audits := make([][]Note, len(servers))
 	pages := make([][]Note, len(sites))
-	limited(len(servers)+len(sites), o.concurrency, func(index int) {
+	limited(stop, len(servers)+len(sites), o.concurrency, func(index int) {
 		if index < len(servers) {
 			result := results[servers[index]]
 			audits[index] = auditSSHServer(Target{result.Host, result.Address}, result.Port, timeout)
@@ -305,14 +315,11 @@ func detect(o *options, targets []Target, report *Report, timeout time.Duration)
 	for _, found := range append(audits, pages...) {
 		extra = append(extra, found...)
 	}
-	checked, judged := runChecks(results, timeout, o.concurrency)
+	checked, judged := runChecks(stop, results, timeout, o.concurrency)
 	extra = append(extra, checked...)
-	covered := map[portKey]bool{}
-	if !o.noLookup {
-		var known []Note
-		known, covered = findCVEs(results)
-		extra = append(extra, known...)
-	}
+	known, covered, builtin := findCVEs(stop, results, !o.noLookup)
+	extra = append(extra, known...)
+	report.CVEData = builtin
 	report.Results = results
 	report.Notes = withoutGuesses(collectNotes(results, report.Findings, extra, covered), results, judged)
 
@@ -332,10 +339,16 @@ func detect(o *options, targets []Target, report *Report, timeout time.Duration)
 			answered = append(answered, target)
 		}
 	}
-	report.Info = lookupHosts(answered, !o.noLookup)
+	report.Info = lookupHosts(stop, answered, !o.noLookup)
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runUntil(nil, args, stdout, stderr)
+}
+
+// runUntil is run that stops early when `stop` is closed, which main does on Ctrl+C. The
+// checks under way finish, and the report then holds what was found up to that point.
+func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stdout, logo(stdout))
 		fmt.Fprint(stdout, quickStart)
@@ -399,6 +412,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if previous, err = readReport(o.diff); err != nil {
 			return fail(fmt.Errorf("cannot read %s: %v", o.diff, err))
 		}
+		if previous.Interrupted != nil {
+			fmt.Fprintf(stderr, "wapper: warning: %s is a partial report, so the changes listed may be incomplete\n", o.diff)
+		}
 	}
 	if o.vpn {
 		ports = append(ports, vpnTCPPorts...)
@@ -431,7 +447,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	started := time.Now()
 	report := Report{ShowAll: o.all, Ports: ports}
 	if len(targets) > 1 && !o.noDiscovery {
-		up := discover(targets, timeout, o.concurrency)
+		up := discover(stop, targets, timeout, o.concurrency)
 		report.Skipped = map[string]bool{}
 		for _, target := range targets {
 			report.Skipped[target.Address] = true
@@ -445,13 +461,29 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return fail(fmt.Errorf("%d hosts and %d ports are more than %d checks; scan fewer hosts or ports at a time",
 			len(targets), len(ports), maxProbes))
 	}
-	scanOptions := ScanOptions{Timeout: timeout, Concurrency: o.concurrency, Banners: !o.quick}
+	planned := len(targets) * len(ports)
+	scanOptions := ScanOptions{Timeout: timeout, Concurrency: o.concurrency, Banners: !o.quick, Stop: stop}
 	if !o.quiet {
-		scanOptions.Progress = progress(stderr, len(targets)*len(ports))
+		scanOptions.Progress = progress(stderr, planned)
 	}
 	report.Results = retryFiltered(scan(targets, ports, scanOptions), targets, scanOptions, o.retries)
-	if !o.quick {
-		detect(o, targets, &report, timeout)
+	if stopped(stop) {
+		report.Interrupted = &Interruption{"port scan", len(report.Results), planned}
+	} else if !o.quick {
+		detect(o, targets, &report, timeout, stop)
+		if stopped(stop) {
+			report.Interrupted = &Interruption{"detection", len(report.Results), planned}
+		}
+	}
+	if report.CVEData != "" {
+		if days := builtinCVEs.daysOld(time.Now()); days > staleCVEDays {
+			fmt.Fprintf(stderr, "wapper: warning: the CVE data built into wapper is %d days old; a newer release has newer data\n", days)
+		}
+	}
+	if stopped(stop) && len(report.Results) == 0 {
+		// An empty report would only replace an older file with nothing.
+		fmt.Fprintln(stderr, "wapper: interrupted before any port was checked, so no report was written")
+		return exitInterrupted
 	}
 	report.Elapsed = time.Since(started).Seconds()
 	if previous != nil {
@@ -466,6 +498,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 				code = exitFindings
 			}
 		}
+	}
+	if stopped(stop) {
+		code = exitInterrupted // the report is partial, so its findings decide nothing
 	}
 	var text string
 	extension := strings.ToLower(filepath.Ext(o.output))
@@ -503,17 +538,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "wapper: cannot write %s: %v\n", o.output, err)
 		return 1
 	}
-	fmt.Fprintf(stderr, "wapper: report written to %s\n", o.output)
+	if report.Interrupted != nil {
+		fmt.Fprintf(stderr, "wapper: partial report written to %s\n", o.output)
+	} else {
+		fmt.Fprintf(stderr, "wapper: report written to %s\n", o.output)
+	}
 	return code
 }
 
+// main stops the run on the first Ctrl+C, so that the report of what was found so far is
+// still written. A second Ctrl+C quits at once.
 func main() {
-	interrupt := make(chan os.Signal, 1)
+	stop := make(chan struct{})
+	interrupt := make(chan os.Signal, 2)
 	signal.Notify(interrupt, os.Interrupt)
 	go func() {
 		<-interrupt
-		fmt.Fprintln(os.Stderr, "\nwapper: interrupted")
-		os.Exit(130)
+		fmt.Fprintln(os.Stderr, "\nwapper: interrupted; finishing the checks under way to write a partial report. "+
+			"Press Ctrl+C again to quit at once.")
+		close(stop)
+		<-interrupt
+		fmt.Fprintln(os.Stderr, "wapper: interrupted")
+		os.Exit(exitInterrupted)
 	}()
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(runUntil(stop, os.Args[1:], os.Stdout, os.Stderr))
 }

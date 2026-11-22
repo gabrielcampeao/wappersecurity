@@ -134,7 +134,7 @@ func TestFindCVEsAsksOncePerVersionAndMarksWhatWasAnswered(t *testing.T) {
 		}
 		return parse(t, `{"total": 57}`), true, true
 	})
-	notes, covered := findCVEs(results)
+	notes, covered, _ := findCVEs(nil, results, true)
 	equal(t, covered, map[portKey]bool{{"10.0.0.1", 22}: true, {"10.0.0.2", 22}: true})
 	equal(t, len(notes), 2)
 	close(queries)
@@ -172,7 +172,7 @@ func TestFindCVEsLimitsTheNumberOfQueries(t *testing.T) {
 		asked <- struct{}{}
 		return nil, false, true
 	})
-	notes, covered := findCVEs(results)
+	notes, covered, _ := findCVEs(nil, results, true)
 	equal(t, len(notes)+len(covered), 0)
 	if len(asked) > maxCVEQueries {
 		t.Fatalf("%d queries", len(asked))

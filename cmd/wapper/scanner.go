@@ -256,7 +256,18 @@ type ScanOptions struct {
 	Timeout     time.Duration
 	Concurrency int
 	Banners     bool
-	Progress    func(done int) // called with the number of ports finished so far
+	Progress    func(done int)  // called with the number of ports finished so far
+	Stop        <-chan struct{} // closed on Ctrl+C: no new checks start after that
+}
+
+// stopped reports whether the stop channel is closed. A nil channel never is.
+func stopped(stop <-chan struct{}) bool {
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
 }
 
 func sortResults(results []PortResult, targets []Target) {
@@ -291,7 +302,7 @@ func scan(targets []Target, ports []int, options ScanOptions) []PortResult {
 // behind a filter, and asking again would only double the time, so it is left alone.
 func retryFiltered(results []PortResult, targets []Target, options ScanOptions, retries int) []PortResult {
 	options.Progress = nil
-	for attempt := 0; attempt < retries; attempt++ {
+	for attempt := 0; attempt < retries && !stopped(options.Stop); attempt++ {
 		scanned, silent := map[string]int{}, map[string]int{}
 		for _, result := range results {
 			scanned[result.Address]++
@@ -320,7 +331,9 @@ func retryFiltered(results []PortResult, targets []Target, options ScanOptions, 
 }
 
 // scanJobs runs `count` checks with a fixed number of workers, in no particular order.
-// The checks are made one at a time by `at`, so no list of them is held in memory.
+// The checks are made one at a time by `at`, so no list of them is held in memory. Once
+// options.Stop is closed no new check starts, the checks under way finish, and only the
+// ports that were checked are returned.
 func scanJobs(count int, at func(index int) scanJob, options ScanOptions) []PortResult {
 	type job = scanJob
 	workers := options.Concurrency
@@ -340,18 +353,24 @@ func scanJobs(count int, at func(index int) scanJob, options ScanOptions) []Port
 		go func() {
 			defer group.Done()
 			for j := range jobs {
+				if stopped(options.Stop) {
+					continue // a check that was queued but had not started
+				}
 				result := scanPort(j.target, j.port, options.Timeout, options.Banners)
 				lock.Lock()
 				results = append(results, result)
 				lock.Unlock()
-				if count := done.Add(1); options.Progress != nil {
+				if count := done.Add(1); options.Progress != nil && !stopped(options.Stop) {
 					options.Progress(int(count))
 				}
 			}
 		}()
 	}
-	for index := 0; index < count; index++ {
-		jobs <- at(index)
+	for index := 0; index < count && !stopped(options.Stop); index++ {
+		select {
+		case jobs <- at(index):
+		case <-options.Stop:
+		}
 	}
 	close(jobs)
 	group.Wait()
@@ -376,16 +395,23 @@ func isUp(target Target, timeout time.Duration) bool {
 	return up
 }
 
-// limited runs the jobs with at most `limit` of them at a time.
-func limited(count, limit int, job func(index int)) {
+// limited runs the jobs with at most `limit` of them at a time. Once `stop` is closed no
+// new job starts, and it returns when the jobs under way have finished.
+func limited(stop <-chan struct{}, count, limit int, job func(index int)) {
 	if limit < 1 {
 		limit = 1
 	}
 	slots := make(chan struct{}, limit)
 	var group sync.WaitGroup
 	for index := 0; index < count; index++ {
+		select {
+		case slots <- struct{}{}:
+		case <-stop:
+		}
+		if stopped(stop) { // also when both cases above were ready
+			break
+		}
 		group.Add(1)
-		slots <- struct{}{}
 		go func(index int) {
 			defer group.Done()
 			job(index)
@@ -396,9 +422,9 @@ func limited(count, limit int, job func(index int)) {
 }
 
 // discover returns the targets that are up, in their original order.
-func discover(targets []Target, timeout time.Duration, concurrency int) []Target {
+func discover(stop <-chan struct{}, targets []Target, timeout time.Duration, concurrency int) []Target {
 	up := make([]bool, len(targets))
-	limited(len(targets), concurrency/(len(discoveryPorts)+1), func(index int) {
+	limited(stop, len(targets), concurrency/(len(discoveryPorts)+1), func(index int) {
 		up[index] = isUp(targets[index], timeout)
 	})
 	var alive []Target

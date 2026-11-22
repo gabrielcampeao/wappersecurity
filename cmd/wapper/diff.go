@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"sort"
 	"strconv"
@@ -45,13 +46,18 @@ func compareReports(old *jsonReport, current Report) []Change {
 	type openPort struct{ service, banner string }
 	before := map[portKey]openPort{}
 	oldFindings := map[Note]bool{}
+	// Hosts the earlier run scanned with --quick. It did not look for findings there, so
+	// none of the findings of this run are new on those hosts.
+	notLooked := map[string]bool{}
 	for _, host := range old.Hosts {
 		for _, port := range host.Ports {
 			if port.State == "open" {
 				before[portKey{host.Address, port.Port}] = openPort{safe(port.Service, 40), safe(port.Banner, maxBanner)}
 			}
 		}
-		if host.Findings != nil {
+		if host.Findings == nil {
+			notLooked[host.Address] = true
+		} else {
 			for _, finding := range *host.Findings {
 				oldFindings[Note{host.Address, safe(finding.Where, 20), "", safe(finding.Text, 400)}] = true
 			}
@@ -87,13 +93,14 @@ func compareReports(old *jsonReport, current Report) []Change {
 				"was " + was.service + ", now the host does not answer"})
 		}
 	}
-	// Findings are compared only when both runs looked for them.
+	// Findings are compared only when both runs looked for them. A run that Ctrl+C
+	// stopped during detection may have missed findings, so it cannot say one was resolved.
 	if current.Notes != nil {
 		seen := map[Note]bool{}
 		for _, note := range current.Notes {
 			key := Note{note.Address, note.Where, "", note.Text}
 			seen[key] = true
-			if !oldFindings[key] {
+			if !oldFindings[key] && !notLooked[note.Address] {
 				changes = append(changes, Change{"new finding", note.Address, note.Where, note.Severity + ": " + note.Text})
 			}
 		}
@@ -103,19 +110,41 @@ func compareReports(old *jsonReport, current Report) []Change {
 			if transport == "tcp" && !looked[portKey{key.Address, number}] && !(current.Skipped[key.Address] && wanted[number]) {
 				continue // this scan did not look at the port, so it cannot say
 			}
-			if !seen[key] && (scanned[key.Address] || current.Skipped[key.Address]) {
+			if !seen[key] && (scanned[key.Address] || current.Skipped[key.Address]) && current.Interrupted == nil {
 				changes = append(changes, Change{"resolved", key.Address, key.Where, key.Text})
 			}
 		}
 	}
+	// Addresses and ports are sorted as numbers, so 10.0.0.9 comes before 10.0.0.10 and
+	// port 22 before port 1723.
 	sort.SliceStable(changes, func(a, b int) bool {
-		if changes[a].Address != changes[b].Address {
-			return changes[a].Address < changes[b].Address
+		ca, cb := changes[a], changes[b]
+		if ca.Address != cb.Address {
+			return compareAddresses(ca.Address, cb.Address) < 0
 		}
-		if changes[a].Where != changes[b].Where {
-			return changes[a].Where < changes[b].Where
+		if pa, pb := wherePort(ca.Where), wherePort(cb.Where); pa != pb {
+			return pa < pb
 		}
-		return changes[a].Kind+changes[a].Detail < changes[b].Kind+changes[b].Detail
+		if ca.Where != cb.Where {
+			return ca.Where < cb.Where
+		}
+		return ca.Kind+ca.Detail < cb.Kind+cb.Detail
 	})
 	return changes
+}
+
+// compareAddresses orders two IP addresses as numbers, IPv4 before IPv6. Text that is
+// not an address is ordered as text, after every address.
+func compareAddresses(a, b string) int {
+	first, errA := netip.ParseAddr(a)
+	second, errB := netip.ParseAddr(b)
+	switch {
+	case errA == nil && errB == nil:
+		return first.Compare(second)
+	case errA == nil:
+		return -1
+	case errB == nil:
+		return 1
+	}
+	return strings.Compare(a, b)
 }
