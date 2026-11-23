@@ -87,8 +87,8 @@ options:
   --all                 also list closed and filtered ports
   --json                print the report as JSON
   -o FILE, --output FILE
-                        write the report to FILE. A name that ends in .json or
-                        .html chooses that format
+                        write the report to FILE. A name that ends in .json,
+                        .html or .xml (nmap format) chooses that format
   --diff FILE           compare with an earlier JSON report and list what
                         changed
   --fail-on SEVERITY    exit with 3 when a finding is at least this severe:
@@ -561,6 +561,8 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 		text = renderJSON(report)
 	case extension == ".html" || extension == ".htm":
 		text = renderHTML(report)
+	case extension == ".xml":
+		text = renderNmapXML(report)
 	default:
 		text = renderText(report, o.output == "" && useColor(stdout))
 	}
