@@ -54,7 +54,7 @@ Commands:
 SSH, TLS, VPN, web, hosting provider and CVE detection run on their own for every scan.
 ```
 
-Targets can be addresses, ranges such as `10.0.0.1-50`, CIDR blocks and host names, and `--exclude` leaves some of them out.
+Targets can be addresses, ranges such as `10.0.0.1-50`, CIDR blocks and host names, and `--exclude` leaves some of them out. `--scope FILE` is the other side of that: a file of the addresses, CIDR blocks, ranges and host names an engagement is allowed to touch, and wapper refuses to run when any target falls outside it. The boundary fails closed, so one out-of-scope target, such as a typo, stops the whole scan rather than reaching a system no one authorized.
 
 Several options follow nmap, so they should feel familiar: `-p-` for all ports, `-F` for a fast scan, `-T0` to `-T5` for timing, `-iL` for a target file, `-Pn` to skip host discovery, `-4` and `-6` to pick the address family.
 
