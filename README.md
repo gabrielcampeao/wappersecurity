@@ -103,8 +103,8 @@ options:
   --all                 also list closed and filtered ports
   --json                print the report as JSON
   -o FILE, --output FILE
-                        write the report to FILE. A name that ends in .json or
-                        .html chooses that format
+                        write the report to FILE. A name that ends in .json,
+                        .html or .xml (nmap format) chooses that format
   --diff FILE           compare with an earlier JSON report and list what
                         changed
   --fail-on SEVERITY    exit with 3 when a finding is at least this severe:
@@ -128,7 +128,9 @@ During a long scan a counter on stderr shows how many ports are done. It appears
 
 ## Reports
 
-The report goes to the terminal as text. `-o` writes it to a file, and the name chooses the format: `report.json` for JSON, `report.html` for a page you can open in a browser and attach to a ticket. The HTML page is one file with no scripts and no links to other sites. The report file can be read only by you (mode 0600, also when it replaces an older file), since it lists the weak points of a network.
+The report goes to the terminal as text. `-o` writes it to a file, and the name chooses the format: `report.json` for JSON, `report.html` for a page you can open in a browser and attach to a ticket, `report.xml` for the XML format of nmap, which Metasploit and other tools read with `db_import` so you can carry the open ports straight into the attack phase. The HTML page is one file with no scripts and no links to other sites. The report file can be read only by you (mode 0600, also when it replaces an older file), since it lists the weak points of a network.
+
+When a scan covers more than one host with findings, the text report ends with a list of **priority targets**: the hosts ordered by how easy they look to get into, each with the few findings that make it a target and the MITRE ATT&CK technique each one maps to (T1190 for a public-facing exploit, T1557 for an NTLM relay, T1552 for exposed credentials, and so on). The tags come from the finding text and are a guide for where to point a tool next, not a verdict.
 
 ### Comparing two scans
 

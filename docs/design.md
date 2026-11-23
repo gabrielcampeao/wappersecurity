@@ -47,6 +47,7 @@ Everything lives in `cmd/wapper`, as one Go package.
 * `web.go` requests the front page of web servers and summarizes the answer.
 * `checks.go` asks services whether they let anyone in and web servers for files served by mistake.
 * `vulnchecks.go` runs the read-only SMB and RDP checks: SMB signing, SMBv1, and whether RDP requires Network Level Authentication.
+* `export.go` writes the nmap XML a tool imports, and ranks the hosts into priority targets with their ATT&CK techniques.
 * `scope.go` matches a target against the authorized `--scope`, and `opsec.go` holds the probe order, the rate gate and the identity strings.
 * `cve.go` maps banners to product names and asks the CVE database about each version.
 * `cvebuiltin.go` matches a version against the CVE data compiled into wapper, which `cvedata.go` holds. `tools/cvedata` writes that file.
@@ -181,6 +182,10 @@ Every probe is the first packet a real client would send, and a finding needs a 
 
 UDP checks only run against the fixed VPN ports. wapper has no general UDP scan, so it cannot find OpenVPN or IKE on an unusual UDP port.
 
+### From recon to the attack
+
+wapper does not exploit anything, by design, so the value it adds past the findings is pointing the tools that do exploit at the right place. Two outputs do that. A `.xml` report is written in the XML format of nmap, enough of it that Metasploit reads it with `db_import`: host, address, host name, and each open port with its state and service. The text report ends, for a scan of more than one host with findings, with a list of priority targets: the hosts ranked by a score that starts from the worst severity and rises for the marks of a foothold anyone could use, such as a service with no password or a CVE exploited in the wild. Each reason carries the MITRE ATT&CK technique a keyword in its text maps to, so the list reads as a plan. The mapping and the score are heuristics from the finding text, stated as such, not a measured verdict.
+
 ### SMB and RDP checks
 
 These confirm a weakness from what the server announces, without logging in or sending an exploit, so they stay inside the rule that wapper only reads. SMB signing and SMBv1 both come from the negotiate step: the SMB2 negotiate response carries a security mode whose bit says whether signing is required, and a separate SMB1 negotiate shows whether the server still accepts an SMBv1 dialect, the precondition of MS17-010. RDP sends an X.224 connection request that asks only for standard RDP security; a server that confirms it, rather than answering with a negotiation failure, does not require Network Level Authentication. The checks run beside the other detection, keyed on the service name, and a closed or silent port yields nothing. A full MS17-010 probe, which drives an SMBv1 transaction and reads the error code, is a possible next step; wapper reports SMBv1 as the thing to confirm rather than carrying that exploit path.
@@ -207,7 +212,7 @@ The test suite runs against real listeners on 127.0.0.1: one that speaks first, 
 
 Three things were checked by hand. The filtered state needs a host that drops packets, so it was tested against an unroutable address. The IKE, OpenVPN and PPTP probes were run against strongSwan 6.0, OpenVPN 2.6 and pptpd in containers, where strongSwan logged the IKEv2 request as a valid `IKE_SA_INIT` and completed the exchange. The colored output was checked in a pseudo terminal.
 
-The suite has 138 tests and seven fuzz tests, and covers 97 percent of the statements of wapper. Eight of the tests cover `tools/cvedata` against simulated NVD, CISA and EPSS servers. It runs with the race detector. Five fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The other two check properties: the header lookup that replaced a regular expression after 0.6.0 gives the same answer as the expression for any response (2.5 million inputs), and the order of addresses in `--diff` never contradicts itself, which sorting needs. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python. Every change runs the suite on Linux, macOS, Windows and FreeBSD. The Windows build has its own code for three things the other systems share: telling a refused connection from a filtered one, the ICMP ping, and switching the console to ANSI colors.
+The suite has 153 tests and seven fuzz tests, and covers 96 percent of the statements of wapper. Eight more tests cover `tools/cvedata` against simulated NVD, CISA and EPSS servers. It runs with the race detector. Five fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The other two check properties: the header lookup that replaced a regular expression after 0.6.0 gives the same answer as the expression for any response (2.5 million inputs), and the order of addresses in `--diff` never contradicts itself, which sorting needs. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python. Every change runs the suite on Linux, macOS, Windows and FreeBSD. The Windows build has its own code for three things the other systems share: telling a refused connection from a filtered one, the ICMP ping, and switching the console to ANSI colors.
 
 ## Review notes for 0.3.0
 
