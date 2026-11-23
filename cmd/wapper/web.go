@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"html"
-	"net"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -71,7 +70,7 @@ func fetchPage(target Target, port int, secure bool, path string, timeout time.D
 	if secure {
 		return httpsExchange(target, port, request, timeout)
 	}
-	conn, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout)
+	conn, err := dialTCP(endpoint(target.Address, port), timeout)
 	if err != nil {
 		return ""
 	}

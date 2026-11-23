@@ -57,7 +57,7 @@ func isSSL2ServerHello(reply []byte) bool {
 }
 
 func helloExchange(target Target, port int, hello []byte, size int, timeout time.Duration) []byte {
-	conn, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout)
+	conn, err := dialTCP(endpoint(target.Address, port), timeout)
 	if err != nil {
 		return nil
 	}

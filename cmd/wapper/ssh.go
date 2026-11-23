@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -142,7 +141,7 @@ func auditSSH(banner string, algorithms map[string][]string) [][2]string {
 
 // sshExchange trades version strings with the server and reads its first binary packet.
 func sshExchange(target Target, port int, timeout time.Duration) (banner string, packet []byte, err error) {
-	conn, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout)
+	conn, err := dialTCP(endpoint(target.Address, port), timeout)
 	if err != nil {
 		return "", nil, err
 	}

@@ -76,6 +76,10 @@ options:
   --user-agent STRING   the User-Agent header to send (default: wapper/VERSION)
   --ssh-banner STRING   the SSH client string to send, after "SSH-2.0-"
                         (default: wapper_VERSION)
+  --proxy URL           reach the targets through a SOCKS5 proxy, for example
+                        socks5://proxy:1080 (TCP only; UDP probes are skipped)
+  --activity-log FILE   append a line to FILE for every connection, as a record
+                        of what was touched and when
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,
@@ -128,6 +132,7 @@ type options struct {
 	exclude, failOn, diff         string
 	retries                       int // -1 until set, then how often silent ports are asked again
 	userAgent, sshBanner, scope   string
+	proxy, activityLog            string
 	sequential                    bool // probe the ports in order, not at random
 	maxRate                       int  // probes a second, 0 for no limit
 }
@@ -136,7 +141,8 @@ var valueOptions = map[string]string{"-p": "ports", "--ports": "ports", "--top":
 	"-t": "timeout", "--timeout": "timeout", "-c": "concurrency", "--concurrency": "concurrency",
 	"-o": "output", "--output": "output", "-iL": "file", "--exclude": "exclude",
 	"--retries": "retries", "--fail-on": "fail-on", "--diff": "diff",
-	"--user-agent": "user-agent", "--ssh-banner": "ssh-banner", "--max-rate": "max-rate", "--scope": "scope"}
+	"--user-agent": "user-agent", "--ssh-banner": "ssh-banner", "--max-rate": "max-rate", "--scope": "scope",
+	"--proxy": "proxy", "--activity-log": "activity-log"}
 
 func parseArgs(args []string) (*options, error) {
 	o := &options{top: len(commonPorts), timing: 3, network: "ip", retries: -1}
@@ -200,6 +206,10 @@ func parseArgs(args []string) (*options, error) {
 			}
 		case "scope":
 			o.scope = value
+		case "proxy":
+			o.proxy = value
+		case "activity-log":
+			o.activityLog = value
 		}
 		return nil
 	}
@@ -488,6 +498,27 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 	}
 	if o.sshBanner != "" {
 		scanIdentity.sshClient = o.sshBanner
+	}
+
+	dialer = dialConfig{}
+	if o.proxy != "" {
+		proxy, err := parseProxy(o.proxy)
+		if err != nil {
+			return fail(err)
+		}
+		dialer = proxy
+	}
+	if o.activityLog != "" {
+		file, err := os.OpenFile(o.activityLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			var pathError *os.PathError
+			if errors.As(err, &pathError) {
+				err = pathError.Err
+			}
+			return fail(fmt.Errorf("cannot write %s: %v", o.activityLog, err))
+		}
+		defer file.Close()
+		dialer.log = &activityLog{w: file}
 	}
 
 	// The logo goes to stderr so that piped and redirected reports stay clean.
