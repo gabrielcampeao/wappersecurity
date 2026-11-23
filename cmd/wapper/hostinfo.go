@@ -162,7 +162,7 @@ func getJSON(url string, timeout time.Duration) (document map[string]any, status
 	if err != nil {
 		return nil, 0
 	}
-	request.Header.Set("User-Agent", "wapper/"+version)
+	request.Header.Set("User-Agent", scanIdentity.userAgent)
 	request.Header.Set("Accept", "application/json, application/rdap+json")
 	response, err := (&http.Client{Timeout: timeout}).Do(request)
 	if err != nil {

@@ -58,6 +58,8 @@ Targets can be addresses, ranges such as `10.0.0.1-50`, CIDR blocks and host nam
 
 Several options follow nmap, so they should feel familiar: `-p-` for all ports, `-F` for a fast scan, `-T0` to `-T5` for timing, `-iL` for a target file, `-Pn` to skip host discovery, `-4` and `-6` to pick the address family.
 
+For an engagement that must stay discreet, wapper probes the ports of a scan in a random order, so it does not walk a network address by address; `--sequential` turns that off. `--max-rate` caps how many probes start each second, to stay under a rate the defender watches for. `--user-agent` and `--ssh-banner` set what wapper calls itself to the servers it talks to, so its requests do not stand out as a scanner in their logs; both name wapper by default.
+
 All options:
 
 ```
@@ -85,6 +87,11 @@ options:
                         simultaneous connections (default: 256, set by -T)
   --retries N           ask silent ports again N times, to tell a lost packet
                         from a firewall (default: 1, set by -T)
+  --sequential          probe the ports in order; by default the order is random
+  --max-rate N          start at most N probes a second (default: no limit)
+  --user-agent STRING   the User-Agent header to send (default: wapper/VERSION)
+  --ssh-banner STRING   the SSH client string to send, after "SSH-2.0-"
+                        (default: wapper_VERSION)
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,

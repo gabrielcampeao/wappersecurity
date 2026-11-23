@@ -69,6 +69,11 @@ options:
                         simultaneous connections (default: 256, set by -T)
   --retries N           ask silent ports again N times, to tell a lost packet
                         from a firewall (default: 1, set by -T)
+  --sequential          probe the ports in order; by default the order is random
+  --max-rate N          start at most N probes a second (default: no limit)
+  --user-agent STRING   the User-Agent header to send (default: wapper/VERSION)
+  --ssh-banner STRING   the SSH client string to send, after "SSH-2.0-"
+                        (default: wapper_VERSION)
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,
@@ -120,19 +125,23 @@ type options struct {
 	topGiven, family4, family6    bool
 	exclude, failOn, diff         string
 	retries                       int // -1 until set, then how often silent ports are asked again
+	userAgent, sshBanner          string
+	sequential                    bool // probe the ports in order, not at random
+	maxRate                       int  // probes a second, 0 for no limit
 }
 
 var valueOptions = map[string]string{"-p": "ports", "--ports": "ports", "--top": "top", "-T": "timing",
 	"-t": "timeout", "--timeout": "timeout", "-c": "concurrency", "--concurrency": "concurrency",
 	"-o": "output", "--output": "output", "-iL": "file", "--exclude": "exclude",
-	"--retries": "retries", "--fail-on": "fail-on", "--diff": "diff"}
+	"--retries": "retries", "--fail-on": "fail-on", "--diff": "diff",
+	"--user-agent": "user-agent", "--ssh-banner": "ssh-banner", "--max-rate": "max-rate"}
 
 func parseArgs(args []string) (*options, error) {
 	o := &options{top: len(commonPorts), timing: 3, network: "ip", retries: -1}
 	flags := map[string]*bool{"-F": &o.fast, "--fast": &o.fast, "--vpn": &o.vpn, "--quick": &o.quick,
 		"-Pn": &o.noDiscovery, "--no-lookup": &o.noLookup, "--all": &o.all, "--json": &o.json,
 		"-q": &o.quiet, "--quiet": &o.quiet, "--version": &o.showVersion, "-h": &o.showHelp,
-		"--help": &o.showHelp, "-4": &o.family4, "-6": &o.family6}
+		"--help": &o.showHelp, "-4": &o.family4, "-6": &o.family6, "--sequential": &o.sequential}
 	set := func(name, value string) error {
 		var err error
 		switch valueOptions[name] {
@@ -175,6 +184,18 @@ func parseArgs(args []string) (*options, error) {
 			o.output = value
 		case "file":
 			o.targetFile = value
+		case "user-agent":
+			if o.userAgent = value; strings.ContainsAny(value, "\r\n") {
+				return fmt.Errorf("argument --user-agent: must not contain a line break")
+			}
+		case "ssh-banner":
+			if o.sshBanner = value; value == "" || strings.ContainsAny(value, "\r\n") {
+				return fmt.Errorf("argument --ssh-banner: must be a non-empty string without a line break")
+			}
+		case "max-rate":
+			if o.maxRate, err = strconv.Atoi(value); err != nil || o.maxRate < 1 || o.maxRate > 1000000 {
+				return fmt.Errorf("argument --max-rate: must be a whole number of probes a second, from 1: %q", value)
+			}
 		}
 		return nil
 	}
@@ -438,6 +459,13 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 	}
 	o.concurrency = fileLimit(o.concurrency)
 	timeout := time.Duration(o.timeout * float64(time.Second))
+	scanIdentity = identity{userAgent: "wapper/" + version, sshClient: "wapper_" + version}
+	if o.userAgent != "" {
+		scanIdentity.userAgent = o.userAgent
+	}
+	if o.sshBanner != "" {
+		scanIdentity.sshClient = o.sshBanner
+	}
 
 	// The logo goes to stderr so that piped and redirected reports stay clean.
 	if !o.quiet && isTerminal(stderr) {
@@ -462,7 +490,8 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 			len(targets), len(ports), maxProbes))
 	}
 	planned := len(targets) * len(ports)
-	scanOptions := ScanOptions{Timeout: timeout, Concurrency: o.concurrency, Banners: !o.quick, Stop: stop}
+	scanOptions := ScanOptions{Timeout: timeout, Concurrency: o.concurrency, Banners: !o.quick, Stop: stop,
+		Shuffle: !o.sequential, MaxRate: o.maxRate}
 	if !o.quiet {
 		scanOptions.Progress = progress(stderr, planned)
 	}

@@ -105,7 +105,8 @@ func stoppedOnFirstPort(t *testing.T, args ...string) (server, code int, out, er
 		conn.Write([]byte("220 lab ready\r\n"))
 		conn.Close()
 	})
-	args = append([]string{"127.0.0.1", "-p", portList(ports), "-c", "1", "-t", "0.5", "--no-lookup"}, args...)
+	// --sequential so the lowest port, the server, is the one checked first.
+	args = append([]string{"127.0.0.1", "-p", portList(ports), "-c", "1", "-t", "0.5", "--no-lookup", "--sequential"}, args...)
 	code, out, errors = runStopped(t, stop, args...)
 	return server, code, out, errors
 }

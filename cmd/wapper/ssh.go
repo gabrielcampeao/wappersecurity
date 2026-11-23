@@ -164,7 +164,7 @@ func sshExchange(target Target, port int, timeout time.Duration) (banner string,
 		return "", nil, nil
 	}
 	conn.SetWriteDeadline(time.Now().Add(timeout))
-	if _, err = fmt.Fprintf(conn, "SSH-2.0-wapper_%s\r\n", version); err != nil {
+	if _, err = fmt.Fprintf(conn, "SSH-2.0-%s\r\n", scanIdentity.sshClient); err != nil {
 		return banner, nil, err
 	}
 	header := make([]byte, 4)
