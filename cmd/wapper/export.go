@@ -31,6 +31,7 @@ var attackRules = []struct {
 	{"without authentication", attackTag{"T1190", "Exploit Public-Facing Application"}},
 	{"lets anyone log in", attackTag{"T1078", "Valid Accounts"}},
 	{"relay authentication", attackTag{"T1557", "Adversary-in-the-Middle"}},
+	{"anonymous bind", attackTag{"T1087", "Account Discovery"}},
 	{"man in the middle", attackTag{"T1557", "Adversary-in-the-Middle"}},
 	{"git repository", attackTag{"T1552", "Unsecured Credentials"}},
 	{".env", attackTag{"T1552", "Unsecured Credentials"}},
