@@ -274,9 +274,9 @@ To refresh it, run `go run ./tools/cvedata` before a release. It downloads the N
 
 Read these findings as leads. Distributions patch old versions without changing the number, so the OpenSSH 6.6.1 of an Ubuntu server may have most of its CVEs fixed. The online database also matches by version alone, and now and then it lists a CVE that belongs to another product built on the one you scanned. The built-in data uses the version ranges of the NVD instead and leaves out CVEs that name the product only as the platform of another one, so the two sources can give different counts.
 
-### SMB and RDP weaknesses
+### SMB, RDP and LDAP weaknesses
 
-On an open SMB port (445 or 139) wapper runs two read-only checks that a red team looks for first. It reads the SMB2 negotiate answer and reports when the server does not require message signing, which is what lets a man in the middle relay authentication (NTLM relay). It then asks whether the server still speaks SMBv1, the obsolete protocol of the EternalBlue family (MS17-010), and reports it when it does. On an open RDP port (3389) it asks whether the server accepts standard RDP security, which means Network Level Authentication is not enforced. All three only read the server's own answer to the first packet of the protocol; none logs in or sends an exploit.
+On an open SMB port (445 or 139) wapper runs two read-only checks that a red team looks for first. It reads the SMB2 negotiate answer and reports when the server does not require message signing, which is what lets a man in the middle relay authentication (NTLM relay). It then asks whether the server still speaks SMBv1, the obsolete protocol of the EternalBlue family (MS17-010), and reports it when it does. On an open RDP port (3389) it asks whether the server accepts standard RDP security, which means Network Level Authentication is not enforced. On an open LDAP port (389) it tries an anonymous bind, and reports it when the server allows one, since the directory can then be read without credentials; it also reads the rootDSE to name the domain. These checks only read the server's own answer to the first packet of the protocol; none logs in with a password or sends an exploit.
 
 ### Exposed services
 
