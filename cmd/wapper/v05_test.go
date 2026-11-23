@@ -439,5 +439,39 @@ func TestReviewedArgumentsAndLimits(t *testing.T) {
 
 func TestNoLookupSkipsReverseDNS(t *testing.T) {
 	stub(t, &reverseDNS, func(string) string { t.Error("reverse DNS was asked"); return "x" })
-	equal(t, lookupHosts([]Target{localhost}, false)["127.0.0.1"], HostInfo{})
+	equal(t, lookupHosts(nil, []Target{localhost}, false)["127.0.0.1"], HostInfo{})
+}
+
+func TestQuickReportGivesNoNewFindings(t *testing.T) {
+	// The earlier run used --quick, so it wrote no findings at all for 10.0.0.1. Every
+	// finding of this run would otherwise be listed as new.
+	old := oldReport(t, `{"scanner":"wapper","hosts":[{"host":"10.0.0.1","address":"10.0.0.1",
+	 "ports":[{"port":23,"state":"open","service":"telnet"}]}]}`)
+	current := Report{Ports: []int{23, 80},
+		Results: []PortResult{{Host: "10.0.0.1", Address: "10.0.0.1", Port: 23, State: "open", Service: "telnet"},
+			{Host: "10.0.0.2", Address: "10.0.0.2", Port: 80, State: "open", Service: "http"}},
+		Notes: []Note{{"10.0.0.1", "23/tcp", "high", "Telnet"}, {"10.0.0.2", "80/tcp", "low", "fresh"}}}
+	// 10.0.0.2 was not in the earlier report at all, so its finding is new.
+	equal(t, compareReports(old, current), []Change{
+		{"new finding", "10.0.0.2", "80/tcp", "low: fresh"},
+		{"opened", "10.0.0.2", "80/tcp", "http"},
+	})
+}
+
+func TestChangesAreSortedAsNumbers(t *testing.T) {
+	old := oldReport(t, `{"scanner":"wapper","hosts":[]}`)
+	var results []PortResult
+	for _, place := range []struct {
+		address string
+		port    int
+	}{{"10.0.0.10", 22}, {"10.0.0.9", 1723}, {"10.0.0.9", 22}, {"::1", 80}, {"10.0.0.9", 443}} {
+		results = append(results, PortResult{Host: place.address, Address: place.address, Port: place.port, State: "open", Service: "x"})
+	}
+	var got []string
+	for _, change := range compareReports(old, Report{Results: results}) {
+		got = append(got, change.Address+" "+change.Where)
+	}
+	equal(t, got, []string{"10.0.0.9 22/tcp", "10.0.0.9 443/tcp", "10.0.0.9 1723/tcp", "10.0.0.10 22/tcp", "::1 80/tcp"})
+	equal(t, compareAddresses("10.0.0.1", "name") < 0, true)
+	equal(t, compareAddresses("b", "a") > 0, true)
 }

@@ -67,7 +67,7 @@ func auditHeaders(head string, secure bool) (findings [][2]string) {
 
 // fetchPage requests one page and returns the raw response, or nothing.
 func fetchPage(target Target, port int, secure bool, path string, timeout time.Duration) string {
-	request := getRequest(target, path)
+	request := getRequest(target, port, secure, path)
 	if secure {
 		return httpsExchange(target, port, request, timeout)
 	}
@@ -83,10 +83,13 @@ func fetchPage(target Target, port int, secure bool, path string, timeout time.D
 	return string(readResponse(conn, timeout))
 }
 
+// header returns the value of the first header with this name, or nothing. Header names
+// do not depend on case.
 func header(head, name string) string {
-	pattern := regexp.MustCompile(`(?im)^` + regexp.QuoteMeta(name) + `:[ \t]*(.*?)[ \t]*$`)
-	if found := pattern.FindStringSubmatch(head); found != nil {
-		return safe(found[1], 200)
+	for _, line := range strings.Split(head, "\n") {
+		if key, value, found := strings.Cut(line, ":"); found && strings.EqualFold(key, name) {
+			return safe(value, 200)
+		}
 	}
 	return ""
 }

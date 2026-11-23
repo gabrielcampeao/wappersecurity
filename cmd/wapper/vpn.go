@@ -10,6 +10,7 @@ import (
 	"net"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -393,9 +394,23 @@ func httpsExchange(target Target, port int, request string, timeout time.Duratio
 	return string(reply.response)
 }
 
-func getRequest(target Target, path string) string {
+// hostHeader is the Host header of a request to the port: the name the user typed, in
+// brackets when it is an IPv6 address, and with the port when it is not the default of
+// the scheme (RFC 9110, section 7.2). A bare IPv6 address such as "::1" is not a valid
+// Host, and servers such as nginx answer it with 400.
+func hostHeader(name string, port int, secure bool) string {
+	if port == 443 && secure || port == 80 && !secure {
+		if strings.Contains(name, ":") {
+			return "[" + name + "]"
+		}
+		return name
+	}
+	return net.JoinHostPort(name, strconv.Itoa(port))
+}
+
+func getRequest(target Target, port int, secure bool, path string) string {
 	return fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: wapper/%s\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-		path, target.Name, version)
+		path, hostHeader(target.Name, port, secure), version)
 }
 
 func detectWebVPN(target Target, port int, banner string, timeout time.Duration) *VpnFinding {
@@ -406,20 +421,20 @@ func detectWebVPN(target Target, port int, banner string, timeout time.Duration)
 		return finding("OpenVPN Access Server", "")
 	}
 	for _, portal := range webPortals {
-		response := httpsExchange(target, port, getRequest(target, portal.path), timeout)
+		response := httpsExchange(target, port, getRequest(target, port, true, portal.path), timeout)
 		if !okStatus.MatchString(response) || !portal.marker.MatchString(response) {
 			continue
 		}
 		detail := ""
 		if strings.Contains(portal.name, "Ivanti") {
-			page := httpsExchange(target, port, getRequest(target, ivantiVersionPath), timeout)
+			page := httpsExchange(target, port, getRequest(target, port, true, ivantiVersionPath), timeout)
 			if found := ivantiVersion.FindStringSubmatch(page); found != nil && okStatus.MatchString(page) {
 				detail = "version: " + safe(found[1], 40)
 			}
 		}
 		return finding(portal.name, detail)
 	}
-	response := httpsExchange(target, port, fmt.Sprintf(sstpRequest, target.Name), timeout)
+	response := httpsExchange(target, port, fmt.Sprintf(sstpRequest, hostHeader(target.Name, port, true)), timeout)
 	if head, _, _ := strings.Cut(response, "\r\n\r\n"); okStatus.MatchString(response) && sstpLength.MatchString(head) {
 		detail := ""
 		if server := serverHeader.FindStringSubmatch(response); server != nil {
@@ -431,7 +446,7 @@ func detectWebVPN(target Target, port int, banner string, timeout time.Duration)
 }
 
 // detectVPN probes the usual UDP ports of every target and every open TCP port found.
-func detectVPN(targets []Target, results []PortResult, timeout time.Duration, concurrency int) []VpnFinding {
+func detectVPN(stop <-chan struct{}, targets []Target, results []PortResult, timeout time.Duration, concurrency int) []VpnFinding {
 	var jobs []func() *VpnFinding
 	for _, target := range targets {
 		target := target
@@ -457,7 +472,7 @@ func detectVPN(targets []Target, results []PortResult, timeout time.Duration, co
 		}
 	}
 	found := make([]*VpnFinding, len(jobs))
-	limited(len(jobs), concurrency, func(index int) { found[index] = jobs[index]() })
+	limited(stop, len(jobs), concurrency, func(index int) { found[index] = jobs[index]() })
 
 	order := map[string]int{}
 	for index, target := range targets {

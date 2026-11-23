@@ -31,6 +31,27 @@ type Report struct {
 	Compared bool                // an earlier report was given, so Changes is meaningful
 	Skipped  map[string]bool     // addresses that discovery found down
 	Ports    []int               // ports this run scanned on every host
+	// Set when Ctrl+C stopped the run early, so the report is partial.
+	Interrupted *Interruption
+	CVEData     string // the date of the built-in CVE data, when some finding comes from it
+}
+
+// Interruption says where Ctrl+C stopped a run and how far the port scan got.
+type Interruption struct {
+	Stage   string `json:"stage"`   // "port scan" or "detection"
+	Checked int    `json:"checked"` // ports checked
+	Planned int    `json:"planned"` // ports the run meant to check
+}
+
+func (i Interruption) String() string {
+	if i.Stage == "detection" {
+		return "Interrupted with Ctrl+C during detection, so some findings may be missing. This report is partial."
+	}
+	text := "Interrupted with Ctrl+C during the port scan"
+	if i.Checked < i.Planned {
+		text += fmt.Sprintf(" after %d of %d ports", i.Checked, i.Planned)
+	}
+	return text + ", before any detection ran. This report is partial."
 }
 
 func paint(text, color string, enabled bool) string {
@@ -208,6 +229,12 @@ func renderText(report Report, color bool) string {
 		summary += fmt.Sprintf(" %s.", count(len(report.Notes), "finding"))
 	}
 	lines = append(lines, summary)
+	if report.CVEData != "" {
+		lines = append(lines, cveDataLine(report.CVEData))
+	}
+	if report.Interrupted != nil {
+		lines = append(lines, paint(report.Interrupted.String(), yellow, color))
+	}
 	if report.Compared {
 		lines = append(lines, "", fmt.Sprintf("Changes since the earlier report: %d", len(report.Changes)))
 		for _, change := range report.Changes {
@@ -267,13 +294,16 @@ type jsonReport struct {
 		Closed   int `json:"closed"`
 		Filtered int `json:"filtered"`
 	} `json:"summary"`
-	HostsDown int        `json:"hosts_down"`
-	Hosts     []jsonHost `json:"hosts"`
-	Changes   *[]Change  `json:"changes,omitempty"`
+	HostsDown   int           `json:"hosts_down"`
+	Hosts       []jsonHost    `json:"hosts"`
+	Changes     *[]Change     `json:"changes,omitempty"`
+	Interrupted *Interruption `json:"interrupted,omitempty"` // only in a partial report
+	CVEData     string        `json:"cve_data,omitempty"`    // date of the built-in CVE data, when used
 }
 
 func renderJSON(report Report) string {
-	out := jsonReport{Scanner: "wapper", Version: version, HostsDown: report.Down, Hosts: []jsonHost{}}
+	out := jsonReport{Scanner: "wapper", Version: version, HostsDown: report.Down, Hosts: []jsonHost{},
+		Interrupted: report.Interrupted, CVEData: report.CVEData}
 	out.Elapsed = math.Round(report.Elapsed*1000) / 1000
 	for _, result := range report.Results {
 		switch result.State {

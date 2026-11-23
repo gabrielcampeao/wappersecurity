@@ -308,7 +308,7 @@ func scanTLS(t *testing.T, pages map[string]string, server string) (PortResult, 
 		t.Fatalf("no TLS: %+v", results[0])
 	}
 	var findings []VpnFinding
-	for _, finding := range detectVPN([]Target{localhost}, results, second, 16) {
+	for _, finding := range detectVPN(nil, []Target{localhost}, results, second, 16) {
 		if finding.Port == port {
 			findings = append(findings, finding)
 		}
@@ -475,4 +475,36 @@ func TestInspectPageOverTheNetwork(t *testing.T) {
 	result.Port = closedPort(t)
 	line, _ = inspectPage(result, 300*time.Millisecond)
 	equal(t, line, "")
+}
+
+func TestHostHeader(t *testing.T) {
+	for _, case_ := range []struct {
+		name   string
+		port   int
+		secure bool
+		want   string
+	}{
+		{"example.com", 80, false, "example.com"},
+		{"example.com", 443, true, "example.com"},
+		{"example.com", 443, false, "example.com:443"},
+		{"example.com", 8443, true, "example.com:8443"},
+		{"10.0.0.1", 8080, false, "10.0.0.1:8080"},
+		{"::1", 80, false, "[::1]"},
+		{"2001:db8::1", 443, true, "[2001:db8::1]"},
+		{"2001:db8::1", 8443, true, "[2001:db8::1]:8443"},
+	} {
+		equal(t, hostHeader(case_.name, case_.port, case_.secure), case_.want)
+	}
+	has(t, getRequest(Target{"::1", "::1"}, 8080, false, "/x"), "GET /x HTTP/1.1\r\nHost: [::1]:8080\r\n")
+}
+
+func TestHeader(t *testing.T) {
+	head := "HTTP/1.1 200 OK\r\nserver:  nginx \t\r\nX-Powered-By:PHP/8.2\r\nLocation: http://a:8080/b\r\n" +
+		"X-Evil: \x1b[2Jhi\r\nServer: second"
+	equal(t, header(head, "Server"), "nginx")
+	equal(t, header(head, "x-powered-by"), "PHP/8.2")
+	equal(t, header(head, "Location"), "http://a:8080/b")
+	equal(t, header(head, "X-Evil"), "[2Jhi")
+	equal(t, header(head, "Missing"), "")
+	equal(t, header(head, "HTTP/1.1 200 OK"), "")
 }

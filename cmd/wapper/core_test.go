@@ -180,7 +180,7 @@ func TestDaysLeft(t *testing.T) {
 
 func TestDiscovery(t *testing.T) {
 	dead := Target{"192.0.2.1", "192.0.2.1"} // TEST-NET-1, reserved for documentation
-	up := discover([]Target{dead, localhost}, 300*time.Millisecond, 64)
+	up := discover(nil, []Target{dead, localhost}, 300*time.Millisecond, 64)
 	if len(up) != 1 {
 		// Say which probe took the dead address for a live one.
 		t.Logf("ping: %v", ping(dead.Address, 300*time.Millisecond))
@@ -201,7 +201,7 @@ func TestPingWhereTheSystemAllowsIt(t *testing.T) {
 func TestLimitedRunsEveryJobWithinTheLimit(t *testing.T) {
 	running, peak, total := 0, 0, 0
 	lock := make(chan struct{}, 1)
-	limited(50, 4, func(int) {
+	limited(nil, 50, 4, func(int) {
 		lock <- struct{}{}
 		running++
 		total++

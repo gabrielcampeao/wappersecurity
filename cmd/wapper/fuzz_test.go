@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"regexp"
 	"testing"
 )
 
@@ -81,6 +82,46 @@ func FuzzJSONAnswers(f *testing.F) {
 		}
 		if summary := summarize(document, document, document); summary != nil {
 			describeCVE("X", "1", summary)
+		}
+	})
+}
+
+// regexpHeader is how header() worked up to 0.6.0. The line scan that replaced it must
+// give the same answer for any response.
+func regexpHeader(head, name string) string {
+	pattern := regexp.MustCompile(`(?im)^` + regexp.QuoteMeta(name) + `:[ \t]*(.*?)[ \t]*$`)
+	if found := pattern.FindStringSubmatch(head); found != nil {
+		return safe(found[1], 200)
+	}
+	return ""
+}
+
+func FuzzHeaderMatchesRegexp(f *testing.F) {
+	f.Add("HTTP/1.1 200 OK\r\nServer:  nginx \t\r\nLocation:/x\r\n", uint8(0))
+	f.Add("HTTP/1.1 301 Moved\r\nlocation: http://a:8080/\r\nX-Powered-By: PHP\r\n", uint8(1))
+	f.Add("x\nSET-COOKIE: a=b\r\n\x1b[2J\nſERVER: long s\n", uint8(0))
+	names := []string{"Server", "Location", "X-Powered-By", "Content-Type", "Content-Security-Policy",
+		"X-Frame-Options", "X-Content-Type-Options", "Strict-Transport-Security"}
+	f.Fuzz(func(t *testing.T, head string, which uint8) {
+		name := names[int(which)%len(names)]
+		if got, want := header(head, name), regexpHeader(head, name); got != want {
+			t.Fatalf("header(%q, %q) = %q, the regular expression gave %q", head, name, got, want)
+		}
+	})
+}
+
+func FuzzAddressOrder(f *testing.F) {
+	f.Add("10.0.0.9", "10.0.0.10")
+	f.Add("::1", "127.0.0.1")
+	f.Add("fe80::1%eth0", "host.example")
+	f.Fuzz(func(t *testing.T, a, b string) {
+		// sort needs an order that does not contradict itself.
+		forward, backward := compareAddresses(a, b), compareAddresses(b, a)
+		if forward < 0 != (backward > 0) || forward == 0 != (backward == 0) {
+			t.Fatalf("compareAddresses(%q, %q) = %d but (%q, %q) = %d", a, b, forward, b, a, backward)
+		}
+		if compareAddresses(a, a) != 0 {
+			t.Fatalf("%q is not equal to itself", a)
 		}
 	})
 }

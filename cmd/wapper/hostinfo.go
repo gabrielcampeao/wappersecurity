@@ -201,9 +201,9 @@ func describeHost(address string, reverse, online bool) HostInfo {
 
 // lookupHosts describes every target. `online` allows the reverse DNS and registry queries,
 // which the name servers of the target's network and the registry see.
-func lookupHosts(targets []Target, online bool) map[string]HostInfo {
+func lookupHosts(stop <-chan struct{}, targets []Target, online bool) map[string]HostInfo {
 	found := make([]HostInfo, len(targets))
-	limited(len(targets), 32, func(index int) {
+	limited(stop, len(targets), 32, func(index int) {
 		found[index] = describeHost(targets[index].Address, online, online && index < maxRDAPHosts)
 	})
 	info := map[string]HostInfo{}

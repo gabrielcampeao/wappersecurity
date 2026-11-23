@@ -162,7 +162,7 @@ func ftpAnonymous(result PortResult, timeout time.Duration) bool {
 
 // runChecks runs the checks above on the open ports. `judged` holds the ports where a
 // service said for itself whether it is open, which replaces the guess from the port number.
-func runChecks(results []PortResult, timeout time.Duration, concurrency int) (notes []Note, judged map[portKey]bool) {
+func runChecks(stop <-chan struct{}, results []PortResult, timeout time.Duration, concurrency int) (notes []Note, judged map[portKey]bool) {
 	type outcome struct {
 		notes  []Note
 		judged bool
@@ -199,7 +199,7 @@ func runChecks(results []PortResult, timeout time.Duration, concurrency int) (no
 		}
 	}
 	found := make([]outcome, len(jobs))
-	limited(len(jobs), concurrency, func(index int) { found[index] = jobs[index]() })
+	limited(stop, len(jobs), concurrency, func(index int) { found[index] = jobs[index]() })
 	judged = map[portKey]bool{}
 	for index, result := range found {
 		notes = append(notes, result.notes...)

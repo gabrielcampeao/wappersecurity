@@ -15,8 +15,8 @@ import (
 
 const (
 	cveShown = 3 // vulnerabilities named in a finding
-	// shortcut: the service publishes no rate limit, so a run asks about at most this many
-	// different versions. Raise it, or mirror the data, if scans of large networks need more.
+	// The service publishes no rate limit, so a run asks about at most this many different
+	// versions. The data built into wapper answers for the rest.
 	maxCVEQueries = 20
 	versionRE     = `(\d+(?:\.\d+)+)`
 )
@@ -174,10 +174,12 @@ func describeCVE(name, version string, summary *cveSummary) (severity, finding s
 	return severity, finding + "; " + backportCaveat
 }
 
-// findCVEs looks up every version the open ports name. It returns the findings and the
-// ports the database answered for, so that the built in list of flaws is only used where
-// the database had nothing to say.
-func findCVEs(results []PortResult) ([]Note, map[portKey]bool) {
+// findCVEs looks up every version the open ports name: in the online database when
+// `online` allows it, and in the data built into wapper for every version the database
+// gave no answer for. It returns the findings, the ports that got an answer, so that the
+// short list of flaws is only used where neither source knew anything, and the date of
+// the built-in data when some finding comes from it.
+func findCVEs(stop <-chan struct{}, results []PortResult, online bool) ([]Note, map[portKey]bool, string) {
 	type versionKey struct{ cpe, version string }
 	type wantedPort struct {
 		key   portKey
@@ -202,15 +204,24 @@ func findCVEs(results []PortResult) ([]Note, map[portKey]bool) {
 			}
 		}
 	}
-	if len(versions) > maxCVEQueries {
-		versions = versions[:maxCVEQueries]
-	}
 	answers := make([]*cveSummary, len(versions))
-	limited(len(versions), 8, func(index int) {
-		answers[index] = lookupCVE(versions[index].cpe, versions[index].version)
-	})
+	if online {
+		asked := len(versions)
+		if asked > maxCVEQueries {
+			asked = maxCVEQueries
+		}
+		limited(stop, asked, 8, func(index int) {
+			answers[index] = lookupCVE(versions[index].cpe, versions[index].version)
+		})
+	}
+	builtin := ""
 	known := map[versionKey]*cveSummary{}
 	for index, key := range versions {
+		if answers[index] == nil {
+			if answers[index] = builtinCVEs.lookup(key.cpe, key.version); answers[index] != nil {
+				builtin = builtinCVEs.date
+			}
+		}
 		known[key] = answers[index]
 	}
 	var notes []Note
@@ -224,5 +235,5 @@ func findCVEs(results []PortResult) ([]Note, map[portKey]bool) {
 			}
 		}
 	}
-	return notes, covered
+	return notes, covered, builtin
 }
