@@ -46,6 +46,8 @@ Everything lives in `cmd/wapper`, as one Go package.
 * `hostinfo.go` looks up the reverse DNS name and the registered network, and names the provider.
 * `web.go` requests the front page of web servers and summarizes the answer.
 * `checks.go` asks services whether they let anyone in and web servers for files served by mistake.
+* `vulnchecks.go` runs the read-only SMB and RDP checks: SMB signing, SMBv1, and whether RDP requires Network Level Authentication.
+* `scope.go` matches a target against the authorized `--scope`, and `opsec.go` holds the probe order, the rate gate and the identity strings.
 * `cve.go` maps banners to product names and asks the CVE database about each version.
 * `cvebuiltin.go` matches a version against the CVE data compiled into wapper, which `cvedata.go` holds. `tools/cvedata` writes that file.
 * `notes.go` turns what the other modules observed into findings with a severity.
@@ -178,6 +180,10 @@ Every probe is the first packet a real client would send, and a finding needs a 
 * A portal needs HTTP 200 and product text. Status alone is not enough because many sites answer 200 for any path, and text alone is not enough because error pages repeat the requested path.
 
 UDP checks only run against the fixed VPN ports. wapper has no general UDP scan, so it cannot find OpenVPN or IKE on an unusual UDP port.
+
+### SMB and RDP checks
+
+These confirm a weakness from what the server announces, without logging in or sending an exploit, so they stay inside the rule that wapper only reads. SMB signing and SMBv1 both come from the negotiate step: the SMB2 negotiate response carries a security mode whose bit says whether signing is required, and a separate SMB1 negotiate shows whether the server still accepts an SMBv1 dialect, the precondition of MS17-010. RDP sends an X.224 connection request that asks only for standard RDP security; a server that confirms it, rather than answering with a negotiation failure, does not require Network Level Authentication. The checks run beside the other detection, keyed on the service name, and a closed or silent port yields nothing. A full MS17-010 probe, which drives an SMBv1 transaction and reads the error code, is a possible next step; wapper reports SMBv1 as the thing to confirm rather than carrying that exploit path.
 
 ### Scope
 

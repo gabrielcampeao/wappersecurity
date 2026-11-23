@@ -342,6 +342,7 @@ func detect(o *options, targets []Target, report *Report, timeout time.Duration,
 	}
 	checked, judged := runChecks(stop, results, timeout, o.concurrency)
 	extra = append(extra, checked...)
+	extra = append(extra, protocolChecks(stop, results, timeout, o.concurrency)...)
 	known, covered, builtin := findCVEs(stop, results, !o.noLookup)
 	extra = append(extra, known...)
 	report.CVEData = builtin
