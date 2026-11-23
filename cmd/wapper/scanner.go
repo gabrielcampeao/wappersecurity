@@ -163,12 +163,17 @@ func tlsHandshake(target Target, port int, request []byte, timeout time.Duration
 	if net.ParseIP(target.Name) == nil {
 		config.ServerName = target.Name
 	}
-	dialer := &net.Dialer{Timeout: timeout}
-	conn, err := tls.DialWithDialer(dialer, "tcp", endpoint(target.Address, port), config)
+	raw, err := dialTCP(endpoint(target.Address, port), timeout)
 	if err != nil {
 		return nil, err
 	}
+	conn := tls.Client(raw, config)
 	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(timeout))
+	if err := conn.Handshake(); err != nil {
+		return nil, err
+	}
+	conn.SetDeadline(time.Time{})
 	state := conn.ConnectionState()
 	reply := &tlsReply{version: tlsVersions[state.Version]}
 	if reply.version == "" {
@@ -208,7 +213,7 @@ func scanPort(target Target, port int, timeout time.Duration, banners bool) Port
 		result.Service = identify(port, result.Banner, result.TLS)
 		return result
 	}
-	conn, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout)
+	conn, err := dialTCP(endpoint(target.Address, port), timeout)
 	if err != nil {
 		if isRefused(err) {
 			return finish("closed")
@@ -241,7 +246,7 @@ func scanPort(target Target, port int, timeout time.Duration, banners bool) Port
 				result.TLS = legacyTLSVersion(target, port, timeout)
 			}
 			if tlsPorts[port] && result.TLS == "" {
-				if plain, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout); err == nil {
+				if plain, err := dialTCP(endpoint(target.Address, port), timeout); err == nil {
 					result.Banner = grabBanner(plain, timeout)
 					plain.Close()
 				}

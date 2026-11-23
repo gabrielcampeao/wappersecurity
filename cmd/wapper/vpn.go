@@ -98,7 +98,7 @@ func random(size int) []byte {
 
 // udpExchange sends one datagram and returns the first reply, or nothing.
 func udpExchange(address string, port int, payload []byte, timeout time.Duration) []byte {
-	conn, err := net.DialTimeout("udp", endpoint(address, port), timeout)
+	conn, err := dialUDP(endpoint(address, port), timeout)
 	if err != nil {
 		return nil
 	}
@@ -116,7 +116,7 @@ func udpExchange(address string, port int, payload []byte, timeout time.Duration
 }
 
 func tcpExchange(address string, port int, payload []byte, timeout time.Duration) []byte {
-	conn, err := net.DialTimeout("tcp", endpoint(address, port), timeout)
+	conn, err := dialTCP(endpoint(address, port), timeout)
 	if err != nil {
 		return nil
 	}

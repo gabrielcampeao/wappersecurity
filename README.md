@@ -92,6 +92,10 @@ options:
   --user-agent STRING   the User-Agent header to send (default: wapper/VERSION)
   --ssh-banner STRING   the SSH client string to send, after "SSH-2.0-"
                         (default: wapper_VERSION)
+  --proxy URL           reach the targets through a SOCKS5 proxy, for example
+                        socks5://proxy:1080 (TCP only; UDP probes are skipped)
+  --activity-log FILE   append a line to FILE for every connection, as a record
+                        of what was touched and when
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,
@@ -308,9 +312,12 @@ A security tool runs with your access against systems you are responsible for, s
 * Without that option it also asks two public services: rdap.org for the owner of an address and cvedb.shodan.io for the CVEs of a version. The first receives the address, the second a product name and a version.
 * What it sends to a target only reads: connections, handshakes, GET requests, a Redis `PING`, a memcached `version` and an FTP login as `anonymous`. It never guesses a password and never writes to a service. Printer ports 9100 to 9107 receive nothing.
 * It sends no usage data and checks for no updates.
-* It writes one file, the report you name with `-o`, and reads the files you name with `-iL` and `--diff`. Its CVE data is compiled in, so it reads no data file and downloads none.
+* It writes the report you name with `-o`, and the activity log you name with `--activity-log`, and nothing else; it reads the files you name with `-iL`, `--diff` and `--scope`. Its CVE data is compiled in, so it reads no data file and downloads none.
+* With `--proxy` it connects to the targets through the SOCKS5 proxy you name instead of directly; without it there is no proxy.
 * It starts no other program.
 * It is built from the Go standard library alone. `go.mod` lists no dependency.
+
+An engagement often needs a record of what a scan touched, so the blue team can tell an authorized test from a real attack; `--activity-log FILE` appends one JSON line per connection, with the time, the address and the result. To reach a network that only a compromised host can see, `--proxy socks5://host:port` sends every TCP connection through that SOCKS5 proxy (set up with `ssh -D` or chisel); UDP probes, which a SOCKS5 proxy cannot carry, are skipped rather than sent straight out.
 
 Tests in `audit_test.go` hold the code to this. They fail when a source file names a host other than those two, contains an IP address outside the reserved ranges, imports the packages that run programs or load code, writes a file anywhere else, or when `go.mod` gains a dependency. I also traced the binary with strace during a scan: with `--no-lookup` it reached only the target, and with lookups on it reached the local DNS resolver and the two addresses of cvedb.shodan.io besides. It opened no file for writing and started no process.
 
