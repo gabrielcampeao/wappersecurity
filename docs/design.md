@@ -179,6 +179,10 @@ Every probe is the first packet a real client would send, and a finding needs a 
 
 UDP checks only run against the fixed VPN ports. wapper has no general UDP scan, so it cannot find OpenVPN or IKE on an unusual UDP port.
 
+### Scope
+
+An engagement is authorized for a list of addresses, and scanning anything else is the mistake a tester most fears. `--scope` holds that list, in the form of a target file, and the run fails before any probe when a target is outside it. It fails closed: one out-of-scope target, which is usually a typo, stops the whole run and is named, rather than being dropped while the rest is scanned. The check compares the resolved address against CIDR blocks and ranges without expanding them, so a `/8` in the scope costs nothing. A host name in the scope is resolved once, like a target.
+
 ### Staying discreet
 
 A connect scan always shows in the logs of the target, so wapper cannot be silent, but it can be less obvious. The ports of a scan are probed in a random order by default, so a worker does not march through a network host by host and port by port; `--sequential` restores the plain order, which the tests use when they expect a known order. `--max-rate` gates how many probes start each second, with a ticker shared by the workers that also unblocks on Ctrl+C so a slow rate does not hold up the stop. `--user-agent` and `--ssh-banner` set the two strings wapper otherwise reveals itself with, the HTTP `User-Agent` and the SSH client identification; both are validated to hold no line break, so neither can inject a header or a second protocol line. The defaults still name wapper, because the honest value is the right one unless the operator chooses otherwise.

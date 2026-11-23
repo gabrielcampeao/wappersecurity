@@ -52,6 +52,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   -iL FILE              read targets from FILE
+  --scope FILE          refuse to scan any target that FILE does not list, to
+                        keep a scan inside an authorized engagement
   --exclude LIST        leave out these targets, separated by commas
   -4                    resolve host names to IPv4 only
   -6                    resolve host names to IPv6 only
@@ -125,7 +127,7 @@ type options struct {
 	topGiven, family4, family6    bool
 	exclude, failOn, diff         string
 	retries                       int // -1 until set, then how often silent ports are asked again
-	userAgent, sshBanner          string
+	userAgent, sshBanner, scope   string
 	sequential                    bool // probe the ports in order, not at random
 	maxRate                       int  // probes a second, 0 for no limit
 }
@@ -134,7 +136,7 @@ var valueOptions = map[string]string{"-p": "ports", "--ports": "ports", "--top":
 	"-t": "timeout", "--timeout": "timeout", "-c": "concurrency", "--concurrency": "concurrency",
 	"-o": "output", "--output": "output", "-iL": "file", "--exclude": "exclude",
 	"--retries": "retries", "--fail-on": "fail-on", "--diff": "diff",
-	"--user-agent": "user-agent", "--ssh-banner": "ssh-banner", "--max-rate": "max-rate"}
+	"--user-agent": "user-agent", "--ssh-banner": "ssh-banner", "--max-rate": "max-rate", "--scope": "scope"}
 
 func parseArgs(args []string) (*options, error) {
 	o := &options{top: len(commonPorts), timing: 3, network: "ip", retries: -1}
@@ -196,6 +198,8 @@ func parseArgs(args []string) (*options, error) {
 			if o.maxRate, err = strconv.Atoi(value); err != nil || o.maxRate < 1 || o.maxRate > 1000000 {
 				return fmt.Errorf("argument --max-rate: must be a whole number of probes a second, from 1: %q", value)
 			}
+		case "scope":
+			o.scope = value
 		}
 		return nil
 	}
@@ -426,6 +430,24 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 		}
 		if targets = excludeTargets(targets, excluded); len(targets) == 0 {
 			return fail(errors.New("--exclude leaves no targets"))
+		}
+	}
+	if o.scope != "" {
+		specs, err := readTargets(o.scope)
+		if err != nil {
+			var pathError *os.PathError
+			if errors.As(err, &pathError) {
+				err = pathError.Err
+			}
+			return fail(fmt.Errorf("cannot read %s: %v", o.scope, err))
+		}
+		allow, err := loadScope(specs, o.network)
+		if err != nil {
+			return fail(err)
+		}
+		if out := outOfScope(allow, targets); len(out) > 0 {
+			return fail(fmt.Errorf("%s outside --scope; refusing to scan any target, since one out of scope may be a typo",
+				strings.Join(out, ", ")))
 		}
 	}
 	var previous *jsonReport
