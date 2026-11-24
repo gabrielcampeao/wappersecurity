@@ -96,6 +96,8 @@ options:
                         socks5://proxy:1080 (TCP only; UDP probes are skipped)
   --activity-log FILE   append a line to FILE for every connection, as a record
                         of what was touched and when
+  --handoff DIR         write a Metasploit resource script and target lists for
+                        NetExec, nuclei and ffuf into the existing directory DIR
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,
@@ -278,9 +280,18 @@ To refresh it, run `go run ./tools/cvedata` before a release. It downloads the N
 
 Read these findings as leads. Distributions patch old versions without changing the number, so the OpenSSH 6.6.1 of an Ubuntu server may have most of its CVEs fixed. The online database also matches by version alone, and now and then it lists a CVE that belongs to another product built on the one you scanned. The built-in data uses the version ranges of the NVD instead and leaves out CVEs that name the product only as the platform of another one, so the two sources can give different counts.
 
+### Handoff to the attack tools
+
+wapper does not exploit anything; `--handoff DIR` writes, into an existing directory, the input the tools that do exploit expect, so you move from recon to the attack phase without retyping targets:
+
+* `metasploit.rc`, a Metasploit resource script that sets up a workspace and, for each finding that maps to a module, writes a `use` / `set RHOSTS` block ready to review and run (for example `exploit/windows/smb/ms17_010_eternalblue` when a host is vulnerable to MS17-010, or `auxiliary/scanner/ssl/openssl_heartbleed`). Pair it with `-o scan.xml` and `db_import scan.xml`.
+* `targets-ssh.txt`, `targets-smb.txt`, `targets-rdp.txt`, `targets-ldap.txt` and `targets-web.txt`, one host or URL per line, for `nxc smb targets-smb.txt` (NetExec), `nuclei -l targets-web.txt`, `ffuf -u URL/FUZZ`, and the like.
+
+You run those tools yourself, under your own authorization. wapper only names the target and the module.
+
 ### SMB, RDP and LDAP weaknesses
 
-On an open SMB port (445 or 139) wapper runs two read-only checks that a red team looks for first. It reads the SMB2 negotiate answer and reports when the server does not require message signing, which is what lets a man in the middle relay authentication (NTLM relay). It then asks whether the server still speaks SMBv1, the obsolete protocol of the EternalBlue family (MS17-010), and reports it when it does. On an open RDP port (3389) it asks whether the server accepts standard RDP security, which means Network Level Authentication is not enforced. On an open LDAP port (389) it tries an anonymous bind, and reports it when the server allows one, since the directory can then be read without credentials; it also reads the rootDSE to name the domain. These checks only read the server's own answer to the first packet of the protocol; none logs in with a password or sends an exploit.
+On an open SMB port (445 or 139) wapper runs two read-only checks that a red team looks for first. It reads the SMB2 negotiate answer and reports when the server does not require message signing, which is what lets a man in the middle relay authentication (NTLM relay). It then asks whether the server still speaks SMBv1, the obsolete protocol of the EternalBlue family (MS17-010). When SMBv1 is on, wapper opens a null session, connects to the IPC$ share and sends a Peek Named Pipe request with an invalid handle: a server that answers with `STATUS_INSUFF_SERVER_RESOURCES` is vulnerable to MS17-010, and that confirmation replaces the weaker "SMBv1 is enabled" note. No exploit is sent; only the status code of the answer is read. On an open RDP port (3389) it asks whether the server accepts standard RDP security, which means Network Level Authentication is not enforced. On an open LDAP port (389) it tries an anonymous bind, and reports it when the server allows one, since the directory can then be read without credentials; it also reads the rootDSE to name the domain. On a TLS port it sends a ClientHello that offers the heartbeat extension and one well-formed heartbeat (its declared length matches its payload, so no memory is read back): a heartbeat answer means the extension is live, which is the precondition of Heartbleed (CVE-2014-0160), reported as a lead to confirm. These checks only read the server's own answer; none logs in with a password or sends an exploit.
 
 ### Exposed services
 
