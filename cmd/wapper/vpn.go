@@ -98,7 +98,7 @@ func random(size int) []byte {
 
 // udpExchange sends one datagram and returns the first reply, or nothing.
 func udpExchange(address string, port int, payload []byte, timeout time.Duration) []byte {
-	conn, err := net.DialTimeout("udp", endpoint(address, port), timeout)
+	conn, err := dialUDP(endpoint(address, port), timeout)
 	if err != nil {
 		return nil
 	}
@@ -116,7 +116,7 @@ func udpExchange(address string, port int, payload []byte, timeout time.Duration
 }
 
 func tcpExchange(address string, port int, payload []byte, timeout time.Duration) []byte {
-	conn, err := net.DialTimeout("tcp", endpoint(address, port), timeout)
+	conn, err := dialTCP(endpoint(address, port), timeout)
 	if err != nil {
 		return nil
 	}
@@ -409,8 +409,8 @@ func hostHeader(name string, port int, secure bool) string {
 }
 
 func getRequest(target Target, port int, secure bool, path string) string {
-	return fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: wapper/%s\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-		path, hostHeader(target.Name, port, secure), version)
+	return fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+		path, hostHeader(target.Name, port, secure), scanIdentity.userAgent)
 }
 
 func detectWebVPN(target Target, port int, banner string, timeout time.Duration) *VpnFinding {

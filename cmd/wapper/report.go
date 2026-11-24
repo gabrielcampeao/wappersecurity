@@ -235,6 +235,7 @@ func renderText(report Report, color bool) string {
 	if report.Interrupted != nil {
 		lines = append(lines, paint(report.Interrupted.String(), yellow, color))
 	}
+	lines = append(lines, priorityTextLines(report, color)...)
 	if report.Compared {
 		lines = append(lines, "", fmt.Sprintf("Changes since the earlier report: %d", len(report.Changes)))
 		for _, change := range report.Changes {

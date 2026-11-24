@@ -187,6 +187,9 @@ func TestFindingsStayWithTheirHost(t *testing.T) {
 		ShowAll: true,
 	}
 	text := renderText(report, false)
+	// Look only at the per-host tables; the priority list at the end repeats findings on
+	// purpose, across hosts.
+	text, _, _ = strings.Cut(text, "Priority targets")
 	gateway, database, _ := strings.Cut(text, "Host: db (10.0.0.2)")
 	has(t, gateway, "gateway finding")
 	hasNot(t, gateway, "database finding")

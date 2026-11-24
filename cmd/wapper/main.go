@@ -52,6 +52,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   -iL FILE              read targets from FILE
+  --scope FILE          refuse to scan any target that FILE does not list, to
+                        keep a scan inside an authorized engagement
   --exclude LIST        leave out these targets, separated by commas
   -4                    resolve host names to IPv4 only
   -6                    resolve host names to IPv6 only
@@ -69,6 +71,15 @@ options:
                         simultaneous connections (default: 256, set by -T)
   --retries N           ask silent ports again N times, to tell a lost packet
                         from a firewall (default: 1, set by -T)
+  --sequential          probe the ports in order; by default the order is random
+  --max-rate N          start at most N probes a second (default: no limit)
+  --user-agent STRING   the User-Agent header to send (default: wapper/VERSION)
+  --ssh-banner STRING   the SSH client string to send, after "SSH-2.0-"
+                        (default: wapper_VERSION)
+  --proxy URL           reach the targets through a SOCKS5 proxy, for example
+                        socks5://proxy:1080 (TCP only; UDP probes are skipped)
+  --activity-log FILE   append a line to FILE for every connection, as a record
+                        of what was touched and when
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,
@@ -80,8 +91,8 @@ options:
   --all                 also list closed and filtered ports
   --json                print the report as JSON
   -o FILE, --output FILE
-                        write the report to FILE. A name that ends in .json or
-                        .html chooses that format
+                        write the report to FILE. A name that ends in .json,
+                        .html or .xml (nmap format) chooses that format
   --diff FILE           compare with an earlier JSON report and list what
                         changed
   --fail-on SEVERITY    exit with 3 when a finding is at least this severe:
@@ -120,19 +131,25 @@ type options struct {
 	topGiven, family4, family6    bool
 	exclude, failOn, diff         string
 	retries                       int // -1 until set, then how often silent ports are asked again
+	userAgent, sshBanner, scope   string
+	proxy, activityLog            string
+	sequential                    bool // probe the ports in order, not at random
+	maxRate                       int  // probes a second, 0 for no limit
 }
 
 var valueOptions = map[string]string{"-p": "ports", "--ports": "ports", "--top": "top", "-T": "timing",
 	"-t": "timeout", "--timeout": "timeout", "-c": "concurrency", "--concurrency": "concurrency",
 	"-o": "output", "--output": "output", "-iL": "file", "--exclude": "exclude",
-	"--retries": "retries", "--fail-on": "fail-on", "--diff": "diff"}
+	"--retries": "retries", "--fail-on": "fail-on", "--diff": "diff",
+	"--user-agent": "user-agent", "--ssh-banner": "ssh-banner", "--max-rate": "max-rate", "--scope": "scope",
+	"--proxy": "proxy", "--activity-log": "activity-log"}
 
 func parseArgs(args []string) (*options, error) {
 	o := &options{top: len(commonPorts), timing: 3, network: "ip", retries: -1}
 	flags := map[string]*bool{"-F": &o.fast, "--fast": &o.fast, "--vpn": &o.vpn, "--quick": &o.quick,
 		"-Pn": &o.noDiscovery, "--no-lookup": &o.noLookup, "--all": &o.all, "--json": &o.json,
 		"-q": &o.quiet, "--quiet": &o.quiet, "--version": &o.showVersion, "-h": &o.showHelp,
-		"--help": &o.showHelp, "-4": &o.family4, "-6": &o.family6}
+		"--help": &o.showHelp, "-4": &o.family4, "-6": &o.family6, "--sequential": &o.sequential}
 	set := func(name, value string) error {
 		var err error
 		switch valueOptions[name] {
@@ -175,6 +192,24 @@ func parseArgs(args []string) (*options, error) {
 			o.output = value
 		case "file":
 			o.targetFile = value
+		case "user-agent":
+			if o.userAgent = value; strings.ContainsAny(value, "\r\n") {
+				return fmt.Errorf("argument --user-agent: must not contain a line break")
+			}
+		case "ssh-banner":
+			if o.sshBanner = value; value == "" || strings.ContainsAny(value, "\r\n") {
+				return fmt.Errorf("argument --ssh-banner: must be a non-empty string without a line break")
+			}
+		case "max-rate":
+			if o.maxRate, err = strconv.Atoi(value); err != nil || o.maxRate < 1 || o.maxRate > 1000000 {
+				return fmt.Errorf("argument --max-rate: must be a whole number of probes a second, from 1: %q", value)
+			}
+		case "scope":
+			o.scope = value
+		case "proxy":
+			o.proxy = value
+		case "activity-log":
+			o.activityLog = value
 		}
 		return nil
 	}
@@ -317,6 +352,7 @@ func detect(o *options, targets []Target, report *Report, timeout time.Duration,
 	}
 	checked, judged := runChecks(stop, results, timeout, o.concurrency)
 	extra = append(extra, checked...)
+	extra = append(extra, protocolChecks(stop, results, timeout, o.concurrency)...)
 	known, covered, builtin := findCVEs(stop, results, !o.noLookup)
 	extra = append(extra, known...)
 	report.CVEData = builtin
@@ -407,6 +443,24 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 			return fail(errors.New("--exclude leaves no targets"))
 		}
 	}
+	if o.scope != "" {
+		specs, err := readTargets(o.scope)
+		if err != nil {
+			var pathError *os.PathError
+			if errors.As(err, &pathError) {
+				err = pathError.Err
+			}
+			return fail(fmt.Errorf("cannot read %s: %v", o.scope, err))
+		}
+		allow, err := loadScope(specs, o.network)
+		if err != nil {
+			return fail(err)
+		}
+		if out := outOfScope(allow, targets); len(out) > 0 {
+			return fail(fmt.Errorf("%s outside --scope; refusing to scan any target, since one out of scope may be a typo",
+				strings.Join(out, ", ")))
+		}
+	}
 	var previous *jsonReport
 	if o.diff != "" {
 		if previous, err = readReport(o.diff); err != nil {
@@ -438,6 +492,34 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 	}
 	o.concurrency = fileLimit(o.concurrency)
 	timeout := time.Duration(o.timeout * float64(time.Second))
+	scanIdentity = identity{userAgent: "wapper/" + version, sshClient: "wapper_" + version}
+	if o.userAgent != "" {
+		scanIdentity.userAgent = o.userAgent
+	}
+	if o.sshBanner != "" {
+		scanIdentity.sshClient = o.sshBanner
+	}
+
+	dialer = dialConfig{}
+	if o.proxy != "" {
+		proxy, err := parseProxy(o.proxy)
+		if err != nil {
+			return fail(err)
+		}
+		dialer = proxy
+	}
+	if o.activityLog != "" {
+		file, err := os.OpenFile(o.activityLog, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+		if err != nil {
+			var pathError *os.PathError
+			if errors.As(err, &pathError) {
+				err = pathError.Err
+			}
+			return fail(fmt.Errorf("cannot write %s: %v", o.activityLog, err))
+		}
+		defer file.Close()
+		dialer.log = &activityLog{w: file}
+	}
 
 	// The logo goes to stderr so that piped and redirected reports stay clean.
 	if !o.quiet && isTerminal(stderr) {
@@ -462,7 +544,8 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 			len(targets), len(ports), maxProbes))
 	}
 	planned := len(targets) * len(ports)
-	scanOptions := ScanOptions{Timeout: timeout, Concurrency: o.concurrency, Banners: !o.quick, Stop: stop}
+	scanOptions := ScanOptions{Timeout: timeout, Concurrency: o.concurrency, Banners: !o.quick, Stop: stop,
+		Shuffle: !o.sequential, MaxRate: o.maxRate}
 	if !o.quiet {
 		scanOptions.Progress = progress(stderr, planned)
 	}
@@ -509,6 +592,8 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 		text = renderJSON(report)
 	case extension == ".html" || extension == ".htm":
 		text = renderHTML(report)
+	case extension == ".xml":
+		text = renderNmapXML(report)
 	default:
 		text = renderText(report, o.output == "" && useColor(stdout))
 	}

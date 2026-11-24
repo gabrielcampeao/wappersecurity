@@ -163,12 +163,17 @@ func tlsHandshake(target Target, port int, request []byte, timeout time.Duration
 	if net.ParseIP(target.Name) == nil {
 		config.ServerName = target.Name
 	}
-	dialer := &net.Dialer{Timeout: timeout}
-	conn, err := tls.DialWithDialer(dialer, "tcp", endpoint(target.Address, port), config)
+	raw, err := dialTCP(endpoint(target.Address, port), timeout)
 	if err != nil {
 		return nil, err
 	}
+	conn := tls.Client(raw, config)
 	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(timeout))
+	if err := conn.Handshake(); err != nil {
+		return nil, err
+	}
+	conn.SetDeadline(time.Time{})
 	state := conn.ConnectionState()
 	reply := &tlsReply{version: tlsVersions[state.Version]}
 	if reply.version == "" {
@@ -208,7 +213,7 @@ func scanPort(target Target, port int, timeout time.Duration, banners bool) Port
 		result.Service = identify(port, result.Banner, result.TLS)
 		return result
 	}
-	conn, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout)
+	conn, err := dialTCP(endpoint(target.Address, port), timeout)
 	if err != nil {
 		if isRefused(err) {
 			return finish("closed")
@@ -241,7 +246,7 @@ func scanPort(target Target, port int, timeout time.Duration, banners bool) Port
 				result.TLS = legacyTLSVersion(target, port, timeout)
 			}
 			if tlsPorts[port] && result.TLS == "" {
-				if plain, err := net.DialTimeout("tcp", endpoint(target.Address, port), timeout); err == nil {
+				if plain, err := dialTCP(endpoint(target.Address, port), timeout); err == nil {
 					result.Banner = grabBanner(plain, timeout)
 					plain.Close()
 				}
@@ -258,6 +263,8 @@ type ScanOptions struct {
 	Banners     bool
 	Progress    func(done int)  // called with the number of ports finished so far
 	Stop        <-chan struct{} // closed on Ctrl+C: no new checks start after that
+	Shuffle     bool            // probe the ports in a random order
+	MaxRate     int             // at most this many probes a second, 0 for no limit
 }
 
 // stopped reports whether the stop channel is closed. A nil channel never is.
@@ -290,8 +297,17 @@ type scanJob struct {
 
 // scan checks every port on every target with a fixed number of workers.
 func scan(targets []Target, ports []int, options ScanOptions) []PortResult {
-	results := scanJobs(len(targets)*len(ports), func(index int) scanJob {
-		return scanJob{targets[index/len(ports)], ports[index%len(ports)]}
+	count := len(targets) * len(ports)
+	order := make([]int, count)
+	for index := range order {
+		order[index] = index
+	}
+	if options.Shuffle {
+		shuffle(order)
+	}
+	results := scanJobs(count, func(index int) scanJob {
+		at := order[index]
+		return scanJob{targets[at/len(ports)], ports[at%len(ports)]}
 	}, options)
 	sortResults(results, targets)
 	return results
@@ -348,6 +364,8 @@ func scanJobs(count int, at func(index int) scanJob, options ScanOptions) []Port
 	var lock sync.Mutex
 	var group sync.WaitGroup
 	var done atomic.Int64
+	wait, stopGate := rateGate(options.MaxRate, options.Stop)
+	defer stopGate()
 	for i := 0; i < workers; i++ {
 		group.Add(1)
 		go func() {
@@ -355,6 +373,10 @@ func scanJobs(count int, at func(index int) scanJob, options ScanOptions) []Port
 			for j := range jobs {
 				if stopped(options.Stop) {
 					continue // a check that was queued but had not started
+				}
+				wait() // keep the probes under --max-rate
+				if stopped(options.Stop) {
+					continue
 				}
 				result := scanPort(j.target, j.port, options.Timeout, options.Banners)
 				lock.Lock()

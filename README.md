@@ -54,9 +54,11 @@ Commands:
 SSH, TLS, VPN, web, hosting provider and CVE detection run on their own for every scan.
 ```
 
-Targets can be addresses, ranges such as `10.0.0.1-50`, CIDR blocks and host names, and `--exclude` leaves some of them out.
+Targets can be addresses, ranges such as `10.0.0.1-50`, CIDR blocks and host names, and `--exclude` leaves some of them out. `--scope FILE` is the other side of that: a file of the addresses, CIDR blocks, ranges and host names an engagement is allowed to touch, and wapper refuses to run when any target falls outside it. The boundary fails closed, so one out-of-scope target, such as a typo, stops the whole scan rather than reaching a system no one authorized.
 
 Several options follow nmap, so they should feel familiar: `-p-` for all ports, `-F` for a fast scan, `-T0` to `-T5` for timing, `-iL` for a target file, `-Pn` to skip host discovery, `-4` and `-6` to pick the address family.
+
+For an engagement that must stay discreet, wapper probes the ports of a scan in a random order, so it does not walk a network address by address; `--sequential` turns that off. `--max-rate` caps how many probes start each second, to stay under a rate the defender watches for. `--user-agent` and `--ssh-banner` set what wapper calls itself to the servers it talks to, so its requests do not stand out as a scanner in their logs; both name wapper by default.
 
 All options:
 
@@ -85,6 +87,15 @@ options:
                         simultaneous connections (default: 256, set by -T)
   --retries N           ask silent ports again N times, to tell a lost packet
                         from a firewall (default: 1, set by -T)
+  --sequential          probe the ports in order; by default the order is random
+  --max-rate N          start at most N probes a second (default: no limit)
+  --user-agent STRING   the User-Agent header to send (default: wapper/VERSION)
+  --ssh-banner STRING   the SSH client string to send, after "SSH-2.0-"
+                        (default: wapper_VERSION)
+  --proxy URL           reach the targets through a SOCKS5 proxy, for example
+                        socks5://proxy:1080 (TCP only; UDP probes are skipped)
+  --activity-log FILE   append a line to FILE for every connection, as a record
+                        of what was touched and when
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,
@@ -96,8 +107,8 @@ options:
   --all                 also list closed and filtered ports
   --json                print the report as JSON
   -o FILE, --output FILE
-                        write the report to FILE. A name that ends in .json or
-                        .html chooses that format
+                        write the report to FILE. A name that ends in .json,
+                        .html or .xml (nmap format) chooses that format
   --diff FILE           compare with an earlier JSON report and list what
                         changed
   --fail-on SEVERITY    exit with 3 when a finding is at least this severe:
@@ -121,7 +132,9 @@ During a long scan a counter on stderr shows how many ports are done. It appears
 
 ## Reports
 
-The report goes to the terminal as text. `-o` writes it to a file, and the name chooses the format: `report.json` for JSON, `report.html` for a page you can open in a browser and attach to a ticket. The HTML page is one file with no scripts and no links to other sites. The report file can be read only by you (mode 0600, also when it replaces an older file), since it lists the weak points of a network.
+The report goes to the terminal as text. `-o` writes it to a file, and the name chooses the format: `report.json` for JSON, `report.html` for a page you can open in a browser and attach to a ticket, `report.xml` for the XML format of nmap, which Metasploit and other tools read with `db_import` so you can carry the open ports straight into the attack phase. The HTML page is one file with no scripts and no links to other sites. The report file can be read only by you (mode 0600, also when it replaces an older file), since it lists the weak points of a network.
+
+When a scan covers more than one host with findings, the text report ends with a list of **priority targets**: the hosts ordered by how easy they look to get into, each with the few findings that make it a target and the MITRE ATT&CK technique each one maps to (T1190 for a public-facing exploit, T1557 for an NTLM relay, T1552 for exposed credentials, and so on). The tags come from the finding text and are a guide for where to point a tool next, not a verdict.
 
 ### Comparing two scans
 
@@ -265,6 +278,10 @@ To refresh it, run `go run ./tools/cvedata` before a release. It downloads the N
 
 Read these findings as leads. Distributions patch old versions without changing the number, so the OpenSSH 6.6.1 of an Ubuntu server may have most of its CVEs fixed. The online database also matches by version alone, and now and then it lists a CVE that belongs to another product built on the one you scanned. The built-in data uses the version ranges of the NVD instead and leaves out CVEs that name the product only as the platform of another one, so the two sources can give different counts.
 
+### SMB, RDP and LDAP weaknesses
+
+On an open SMB port (445 or 139) wapper runs two read-only checks that a red team looks for first. It reads the SMB2 negotiate answer and reports when the server does not require message signing, which is what lets a man in the middle relay authentication (NTLM relay). It then asks whether the server still speaks SMBv1, the obsolete protocol of the EternalBlue family (MS17-010), and reports it when it does. On an open RDP port (3389) it asks whether the server accepts standard RDP security, which means Network Level Authentication is not enforced. On an open LDAP port (389) it tries an anonymous bind, and reports it when the server allows one, since the directory can then be read without credentials; it also reads the rootDSE to name the domain. These checks only read the server's own answer to the first packet of the protocol; none logs in with a password or sends an exploit.
+
 ### Exposed services
 
 Open ports of services that should not face an untrusted network become findings: Telnet, FTP, the r-services, a Docker API without TLS, and databases and caches such as Redis, MongoDB, Elasticsearch and memcached. These come from the port number, so read them as a prompt to check.
@@ -295,9 +312,12 @@ A security tool runs with your access against systems you are responsible for, s
 * Without that option it also asks two public services: rdap.org for the owner of an address and cvedb.shodan.io for the CVEs of a version. The first receives the address, the second a product name and a version.
 * What it sends to a target only reads: connections, handshakes, GET requests, a Redis `PING`, a memcached `version` and an FTP login as `anonymous`. It never guesses a password and never writes to a service. Printer ports 9100 to 9107 receive nothing.
 * It sends no usage data and checks for no updates.
-* It writes one file, the report you name with `-o`, and reads the files you name with `-iL` and `--diff`. Its CVE data is compiled in, so it reads no data file and downloads none.
+* It writes the report you name with `-o`, and the activity log you name with `--activity-log`, and nothing else; it reads the files you name with `-iL`, `--diff` and `--scope`. Its CVE data is compiled in, so it reads no data file and downloads none.
+* With `--proxy` it connects to the targets through the SOCKS5 proxy you name instead of directly; without it there is no proxy.
 * It starts no other program.
 * It is built from the Go standard library alone. `go.mod` lists no dependency.
+
+An engagement often needs a record of what a scan touched, so the blue team can tell an authorized test from a real attack; `--activity-log FILE` appends one JSON line per connection, with the time, the address and the result. To reach a network that only a compromised host can see, `--proxy socks5://host:port` sends every TCP connection through that SOCKS5 proxy (set up with `ssh -D` or chisel); UDP probes, which a SOCKS5 proxy cannot carry, are skipped rather than sent straight out.
 
 Tests in `audit_test.go` hold the code to this. They fail when a source file names a host other than those two, contains an IP address outside the reserved ranges, imports the packages that run programs or load code, writes a file anywhere else, or when `go.mod` gains a dependency. I also traced the binary with strace during a scan: with `--no-lookup` it reached only the target, and with lookups on it reached the local DNS resolver and the two addresses of cvedb.shodan.io besides. It opened no file for writing and started no process.
 

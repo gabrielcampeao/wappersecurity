@@ -157,22 +157,40 @@ func parseRDAP(document map[string]any) string {
 	return network + owner
 }
 
+// lookupClient is shared by every RDAP and CVE query, so the connections to the two
+// services are kept alive and reused instead of a new TCP and TLS handshake per query. A
+// run asks the CVE database dozens of times, so this is most of the weight of a lookup.
+var lookupClient = &http.Client{
+	Transport: &http.Transport{
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     30 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+		ForceAttemptHTTP2:   true,
+	},
+}
+
 func getJSON(url string, timeout time.Duration) (document map[string]any, status int) {
-	request, err := http.NewRequest("GET", url, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, 0
 	}
-	request.Header.Set("User-Agent", "wapper/"+version)
+	request.Header.Set("User-Agent", scanIdentity.userAgent)
 	request.Header.Set("Accept", "application/json, application/rdap+json")
-	response, err := (&http.Client{Timeout: timeout}).Do(request)
+	response, err := lookupClient.Do(request)
 	if err != nil {
 		return nil, 0
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		// Drain the body so the connection can be reused for the next query.
+		io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
 		return nil, response.StatusCode
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	io.Copy(io.Discard, response.Body) // drain anything past the limit, so the connection is reused
 	if err != nil || json.Unmarshal(data, &document) != nil {
 		return nil, response.StatusCode
 	}

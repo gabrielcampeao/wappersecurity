@@ -46,6 +46,10 @@ Everything lives in `cmd/wapper`, as one Go package.
 * `hostinfo.go` looks up the reverse DNS name and the registered network, and names the provider.
 * `web.go` requests the front page of web servers and summarizes the answer.
 * `checks.go` asks services whether they let anyone in and web servers for files served by mistake.
+* `vulnchecks.go` runs the read-only SMB, RDP and LDAP checks: SMB signing and SMBv1, whether RDP requires Network Level Authentication, and whether LDAP allows an anonymous bind.
+* `export.go` writes the nmap XML a tool imports, and ranks the hosts into priority targets with their ATT&CK techniques.
+* `scope.go` matches a target against the authorized `--scope`, and `opsec.go` holds the probe order, the rate gate and the identity strings.
+* `netproxy.go` is the one place every target connection goes through: the SOCKS5 proxy of `--proxy` and the record of `--activity-log`.
 * `cve.go` maps banners to product names and asks the CVE database about each version.
 * `cvebuiltin.go` matches a version against the CVE data compiled into wapper, which `cvedata.go` holds. `tools/cvedata` writes that file.
 * `notes.go` turns what the other modules observed into findings with a severity.
@@ -75,6 +79,8 @@ The first version of this check was a table of six flaws that I could state exac
 Which database: the NVD API answered 503 when I tried it and limits anonymous clients to five requests in thirty seconds. The CVE database of Shodan needs no key, answered twelve requests in a row, and returns what a tester wants for triage: the CVSS score, the EPSS probability of exploitation and whether the CVE is in the list of flaws exploited in the wild.
 
 For each version wapper sends three small queries: the total, the number exploited in the wild, and the three entries with the highest EPSS. One query for everything would be simpler, but the full answer for Apache 2.4.7 is 600 KB. When the database has no entry for a patch release such as 6.6.1, the query is repeated for 6.6. A 404 means nothing is known and any other failure means the database could not be asked, and only the first is treated as an answer.
+
+A run makes dozens of these queries, and also the RDAP queries, so all of them share one HTTP client that keeps its connections alive. The first query to a service pays for the TCP and TLS handshake; the rest reuse the connection, which is most of the weight of a lookup. The queries, the headers and the answers are unchanged, so this only makes them lighter; the body of a non-200 answer, and anything past the size limit of a large one, is drained so the connection can be reused.
 
 Severity is high when a CVE of that version is exploited in the wild, medium when one of the three named has a CVSS of 7 or more, and low otherwise. Where the database gives no answer, the CVE data built into wapper does (see below). The old table is the last resort, for a version neither source knows, and it is left out for any port one of them answered for, so nothing is reported twice.
 
@@ -179,6 +185,26 @@ Every probe is the first packet a real client would send, and a finding needs a 
 
 UDP checks only run against the fixed VPN ports. wapper has no general UDP scan, so it cannot find OpenVPN or IKE on an unusual UDP port.
 
+### From recon to the attack
+
+wapper does not exploit anything, by design, so the value it adds past the findings is pointing the tools that do exploit at the right place. Two outputs do that. A `.xml` report is written in the XML format of nmap, enough of it that Metasploit reads it with `db_import`: host, address, host name, and each open port with its state and service. The text report ends, for a scan of more than one host with findings, with a list of priority targets: the hosts ranked by a score that starts from the worst severity and rises for the marks of a foothold anyone could use, such as a service with no password or a CVE exploited in the wild. Each reason carries the MITRE ATT&CK technique a keyword in its text maps to, so the list reads as a plan. The mapping and the score are heuristics from the finding text, stated as such, not a measured verdict.
+
+### SMB and RDP checks
+
+These confirm a weakness from what the server announces, without logging in or sending an exploit, so they stay inside the rule that wapper only reads. SMB signing and SMBv1 both come from the negotiate step: the SMB2 negotiate response carries a security mode whose bit says whether signing is required, and a separate SMB1 negotiate shows whether the server still accepts an SMBv1 dialect, the precondition of MS17-010. RDP sends an X.224 connection request that asks only for standard RDP security; a server that confirms it, rather than answering with a negotiation failure, does not require Network Level Authentication. The checks run beside the other detection, keyed on the service name, and a closed or silent port yields nothing. A full MS17-010 probe, which drives an SMBv1 transaction and reads the error code, is a possible next step; wapper reports SMBv1 as the thing to confirm rather than carrying that exploit path. LDAP is checked with an anonymous simple bind, built as BER by hand since the standard library has no LDAP; a result code of zero means the directory is readable without credentials, and a base-scope search of the rootDSE then names the domain. Only plaintext LDAP on 389 is checked; LDAP over TLS on 636 is left for later, like FTP over TLS.
+
+### One place to connect
+
+Every connection to a target goes through `dialTCP` or `dialUDP` in `netproxy.go`, so two engagement needs are met in one place. `--proxy` sends the TCP connections through a SOCKS5 proxy (RFC 1928, with the username/password method of RFC 1929), to reach a network only a pivot host can see; the SOCKS5 client is written by hand, since the standard library has none. UDP cannot cross a SOCKS5 proxy, so a UDP probe under `--proxy` is skipped rather than sent straight out, which would reveal the real source. `--activity-log` appends one JSON line per connection, the record a blue team reads to separate an authorized test from an attack. Neither touches the two third-party services, which keep their own path; `--no-lookup` still governs those. The dial is a package variable, so the tests replace it to drive a proxy or a log without a real one, and the audit test now allows the two file writes, the report and the log, both still opened only in `main.go`.
+
+### Scope
+
+An engagement is authorized for a list of addresses, and scanning anything else is the mistake a tester most fears. `--scope` holds that list, in the form of a target file, and the run fails before any probe when a target is outside it. It fails closed: one out-of-scope target, which is usually a typo, stops the whole run and is named, rather than being dropped while the rest is scanned. The check compares the resolved address against CIDR blocks and ranges without expanding them, so a `/8` in the scope costs nothing. A host name in the scope is resolved once, like a target.
+
+### Staying discreet
+
+A connect scan always shows in the logs of the target, so wapper cannot be silent, but it can be less obvious. The ports of a scan are probed in a random order by default, so a worker does not march through a network host by host and port by port; `--sequential` restores the plain order, which the tests use when they expect a known order. `--max-rate` gates how many probes start each second, with a ticker shared by the workers that also unblocks on Ctrl+C so a slow rate does not hold up the stop. `--user-agent` and `--ssh-banner` set the two strings wapper otherwise reveals itself with, the HTTP `User-Agent` and the SSH client identification; both are validated to hold no line break, so neither can inject a header or a second protocol line. The defaults still name wapper, because the honest value is the right one unless the operator chooses otherwise.
+
 ### Terminal output
 
 Color is used only when the stream is a terminal and `NO_COLOR` is unset. During a scan the logo goes to stderr, so a report that is piped or redirected stays clean.
@@ -193,7 +219,7 @@ The test suite runs against real listeners on 127.0.0.1: one that speaks first, 
 
 Three things were checked by hand. The filtered state needs a host that drops packets, so it was tested against an unroutable address. The IKE, OpenVPN and PPTP probes were run against strongSwan 6.0, OpenVPN 2.6 and pptpd in containers, where strongSwan logged the IKEv2 request as a valid `IKE_SA_INIT` and completed the exchange. The colored output was checked in a pseudo terminal.
 
-The suite has 138 tests and seven fuzz tests, and covers 97 percent of the statements of wapper. Eight of the tests cover `tools/cvedata` against simulated NVD, CISA and EPSS servers. It runs with the race detector. Five fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The other two check properties: the header lookup that replaced a regular expression after 0.6.0 gives the same answer as the expression for any response (2.5 million inputs), and the order of addresses in `--diff` never contradicts itself, which sorting needs. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python. Every change runs the suite on Linux, macOS, Windows and FreeBSD. The Windows build has its own code for three things the other systems share: telling a refused connection from a filtered one, the ICMP ping, and switching the console to ANSI colors.
+The suite has 166 tests and seven fuzz tests, and covers 95 percent of the statements of wapper. Eight more tests cover `tools/cvedata` against simulated NVD, CISA and EPSS servers. It runs with the race detector. Five fuzz tests feed random bytes to every parser that reads from the network, and each ran for 25 seconds without a failure. The other two check properties: the header lookup that replaced a regular expression after 0.6.0 gives the same answer as the expression for any response (2.5 million inputs), and the order of addresses in `--diff` never contradicts itself, which sorting needs. The binary was run in clean Debian 13, Ubuntu 22.04 and Alpine containers that have neither Go nor Python. Every change runs the suite on Linux, macOS, Windows and FreeBSD. The Windows build has its own code for three things the other systems share: telling a refused connection from a filtered one, the ICMP ping, and switching the console to ANSI colors.
 
 ## Review notes for 0.3.0
 

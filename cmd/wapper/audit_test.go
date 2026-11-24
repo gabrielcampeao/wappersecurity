@@ -93,7 +93,7 @@ func TestWritesOnlyTheReportFile(t *testing.T) {
 		}
 		writes += count
 	}
-	equal(t, writes, 1) // the -o report, and nothing else
+	equal(t, writes, 2) // the -o report and the --activity-log file, both opened in main.go
 }
 
 func TestNoDependencies(t *testing.T) {

@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"fmt"
-	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -128,7 +127,7 @@ func checkAccess(result PortResult, timeout time.Duration) *Note {
 // ftpAnonymous reports whether an FTP server lets the user "anonymous" in, which is the
 // public account of the protocol and not a guessed password.
 func ftpAnonymous(result PortResult, timeout time.Duration) bool {
-	conn, err := net.DialTimeout("tcp", endpoint(result.Address, result.Port), timeout)
+	conn, err := dialTCP(endpoint(result.Address, result.Port), timeout)
 	if err != nil {
 		return false
 	}
