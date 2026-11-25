@@ -258,7 +258,9 @@ The registry query reveals the address you are looking at to a third party, and 
 
 ### Web servers
 
-For every port that answers HTTP, wapper requests the front page and reports its title, where it redirects to and the `X-Powered-By` header. An HTTPS server that sends no `Strict-Transport-Security` header becomes a finding, when you scanned it by name.
+For every port that answers HTTP, wapper requests the front page and reports its title, where it redirects to and the `X-Powered-By` header. It also fetches `/favicon.ico` and prints its hash in the Shodan form (MurmurHash3 of the base64 of the icon), the fingerprint you paste into Shodan to find the same application on other hosts. An HTTPS server that sends no `Strict-Transport-Security` header becomes a finding, when you scanned it by name.
+
+wapper asks with `OPTIONS` which methods the server allows, and reports the dangerous ones: `PUT` and `DELETE` can change content, `TRACE` enables cross-site tracing. It sends one request carrying the null `Origin` and reports a CORS policy that echoes it back, more so when credentials are allowed too, since a sandboxed page could then read authenticated responses.
 
 A page that a browser renders is also judged by its headers. Missing `Content-Security-Policy`, `X-Frame-Options` and `X-Content-Type-Options` are listed in one finding of severity info. Cookies set without `HttpOnly`, or without `Secure` over HTTPS, become a low finding, and so does a directory listing.
 

@@ -179,6 +179,7 @@ func runChecks(stop <-chan struct{}, results []PortResult, timeout time.Duration
 		result := result
 		if strings.HasPrefix(result.Banner, "HTTP/") {
 			add(result, func() outcome { return outcome{findExposedFiles(result, timeout), false} })
+			add(result, func() outcome { return outcome{webChecks(result, timeout), false} })
 		}
 		if _, api := openAPIs[result.Service]; api || result.Service == "redis" || result.Service == "memcached" {
 			add(result, func() outcome {
