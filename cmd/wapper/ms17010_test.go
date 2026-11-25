@@ -76,15 +76,20 @@ func TestMS17010RequestsAreFramed(t *testing.T) {
 func TestCheckMS17010Vulnerable(t *testing.T) {
 	port := ms17010Server(t, 0, statusInsuffServerResources)
 	notes := checkMS17010(ms17010Target(port), second)
-	equal(t, len(notes), 1)
-	has(t, notes[0].Text, "vulnerable to MS17-010 (EternalBlue)")
-	equal(t, notes[0].Severity, "high")
-	equal(t, attackTechnique(notes[0].Text).id, "T1210")
+	// The null session succeeds and the host is vulnerable: two notes.
+	text := noteText(notes)
+	has(t, text, "null session")
+	has(t, text, "vulnerable to MS17-010 (EternalBlue)")
+	has(t, text, "STATUS_INSUFF_SERVER_RESOURCES")
+	equal(t, attackTechnique("vulnerable to MS17-010 (EternalBlue)").id, "T1210")
 }
 
 func TestCheckMS17010Patched(t *testing.T) {
-	port := ms17010Server(t, 0, 0xC0000008) // STATUS_INVALID_HANDLE
-	equal(t, len(checkMS17010(ms17010Target(port), second)), 0)
+	port := ms17010Server(t, 0, 0xC0000008) // STATUS_INVALID_HANDLE: not vulnerable
+	notes := checkMS17010(ms17010Target(port), second)
+	// The null session still worked, so the null-session note stays, without MS17-010.
+	has(t, noteText(notes), "null session")
+	hasNot(t, noteText(notes), "MS17-010")
 }
 
 func TestCheckMS17010NoNullSession(t *testing.T) {
