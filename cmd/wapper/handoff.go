@@ -17,6 +17,10 @@ var msfModules = []struct{ marker, module string }{
 	{"vulnerable to ms17-010", "exploit/windows/smb/ms17_010_eternalblue"},
 	{"smbv1 is enabled", "auxiliary/scanner/smb/smb_ms17_010"},
 	{"heartbleed", "auxiliary/scanner/ssl/openssl_heartbleed"},
+	{"zone transfer", "auxiliary/gather/enum_dns"},
+	{"public community", "auxiliary/scanner/snmp/snmp_enum"},
+	{"null session", "auxiliary/scanner/smb/smb_enumshares"},
+	{"weak cipher", "auxiliary/scanner/ssl/ssl_version"},
 	{"network level authentication is not required", "auxiliary/scanner/rdp/rdp_scanner"},
 	{"path traversal and remote code execution", "exploit/multi/http/apache_normalize_path_rce"},
 	{"redis answers without", "auxiliary/scanner/redis/redis_login"},
@@ -128,9 +132,59 @@ func targetLists(report Report) map[string]string {
 	return files
 }
 
+// impacketByFinding maps a finding to a NetExec, impacket or shell command that acts on it.
+var impacketByFinding = []struct{ marker, command string }{
+	{"null session", "nxc smb HOST -u '' -p '' --shares --users"},
+	{"anonymous bind", "nxc ldap HOST -u '' -p '' --users"},
+	{"public community", "snmpwalk -v1 -c public HOST"},
+	{"zone transfer", "dig AXFR @HOST  # the zone is named in the finding"},
+	{"vulnerable to ms17-010", "# see metasploit.rc, or impacket's smbclient.py after exploitation"},
+}
+
+// impacketCommands lists the NetExec, impacket and shell commands a tester would run next.
+func impacketCommands(report Report) string {
+	lines := []string{"# NetExec, impacket and shell commands suggested by wapper. Replace HOST where it stays.", ""}
+	seen := map[string]bool{}
+	for _, note := range report.Notes {
+		lower := strings.ToLower(note.Text)
+		for _, entry := range impacketByFinding {
+			if !strings.Contains(lower, entry.marker) {
+				continue
+			}
+			command := strings.ReplaceAll(entry.command, "HOST", note.Address)
+			if !seen[command] {
+				seen[command] = true
+				lines = append(lines, "# "+note.Address+" "+wherePortOnly(note.Where), command, "")
+			}
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// searchsploitQueries lists a searchsploit query for every product version wapper named.
+func searchsploitQueries(report Report) string {
+	lines := []string{"# searchsploit queries for the products wapper named.", ""}
+	seen := map[string]bool{}
+	for _, result := range report.Results {
+		if result.State != "open" {
+			continue
+		}
+		for _, named := range productsIn(result.Banner + " " + result.HTTP) {
+			query := "searchsploit " + named.name + " " + named.version
+			if !seen[query] {
+				seen[query] = true
+				lines = append(lines, query)
+			}
+		}
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
 // handoffFiles returns every file --handoff writes: the resource script and the lists.
 func handoffFiles(report Report) map[string]string {
 	files := targetLists(report)
 	files["metasploit.rc"] = msfResourceScript(report)
+	files["impacket.txt"] = impacketCommands(report)
+	files["searchsploit.txt"] = searchsploitQueries(report)
 	return files
 }

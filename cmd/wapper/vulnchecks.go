@@ -100,11 +100,18 @@ func checkSMB(result PortResult, timeout time.Duration) []Note {
 		}
 	}
 	if smb1Enabled(tcpExchange(result.Address, result.Port, smb1Negotiate(), timeout)) {
-		// MS17-010 confirms the EternalBlue exposure itself; only report the weaker SMBv1
-		// note when the confirmation did not fire, so the report is not noisy.
-		if vuln := checkMS17010(result, timeout); len(vuln) > 0 {
-			notes = append(notes, vuln...)
-		} else {
+		// checkMS17010 reports a null session and, when it fires, MS17-010 itself. Only add
+		// the weaker "SMBv1 is enabled" note when MS17-010 was not confirmed, to keep the
+		// report from repeating itself.
+		smbNotes := checkMS17010(result, timeout)
+		confirmed := false
+		for _, note := range smbNotes {
+			if strings.Contains(note.Text, "MS17-010") {
+				confirmed = true
+			}
+		}
+		notes = append(notes, smbNotes...)
+		if !confirmed {
 			notes = append(notes, portNote(result, "high",
 				"SMBv1 is enabled; it is obsolete and is the protocol of the EternalBlue family (MS17-010), which is worth confirming"))
 		}
@@ -319,9 +326,12 @@ func protocolChecks(stop <-chan struct{}, results []PortResult, timeout time.Dur
 			jobs = append(jobs, func() []Note { return checkRDP(result, timeout) })
 		case "ldap":
 			jobs = append(jobs, func() []Note { return checkLDAP(result, timeout) })
+		case "domain":
+			jobs = append(jobs, func() []Note { return checkDNS(result, timeout) })
 		}
 		if result.TLS != "" {
 			jobs = append(jobs, func() []Note { return checkHeartbleed(result, timeout) })
+			jobs = append(jobs, func() []Note { return checkWeakTLSCiphers(result, timeout) })
 		}
 	}
 	found := make([][]Note, len(jobs))

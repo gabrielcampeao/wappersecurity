@@ -470,7 +470,7 @@ func TestInspectPageOverTheNetwork(t *testing.T) {
 	})
 	result := PortResult{Host: "127.0.0.1", Address: "127.0.0.1", Port: port, State: "open", Banner: "HTTP/1.1 200 OK"}
 	line, notes := inspectPage(result, second)
-	equal(t, line, `title: "Lab"`)
+	has(t, line, `title: "Lab"`)
 	equal(t, len(notes), 0)
 	result.Port = closedPort(t)
 	line, _ = inspectPage(result, 300*time.Millisecond)

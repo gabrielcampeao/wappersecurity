@@ -157,21 +157,24 @@ func checkMS17010(result PortResult, timeout time.Duration) []Note {
 	if !ok || status != 0 { // the null session was refused
 		return nil
 	}
+	// The anonymous session setup succeeded, so a null session is allowed.
+	notes := []Note{portNote(result, "medium",
+		"SMB allows a null session (anonymous access); enumerate users and shares with enum4linux or NetExec")}
 	reply, ok = send(smb1TreeConnect(result.Address, user))
 	if !ok {
 		return nil
 	}
 	status, tree, _, ok := smb1Status(reply)
 	if !ok || status != 0 { // IPC$ was not reachable
-		return nil
+		return notes
 	}
 	reply, ok = send(smb1PeekTransaction(tree, user))
 	if !ok {
-		return nil
+		return notes
 	}
 	if status, _, _, ok := smb1Status(reply); ok && vulnerableToMS17010(status) {
-		return []Note{portNote(result, "high",
-			"SMB is vulnerable to MS17-010 (EternalBlue): the server answered the check with STATUS_INSUFF_SERVER_RESOURCES")}
+		notes = append(notes, portNote(result, "high",
+			"SMB is vulnerable to MS17-010 (EternalBlue): the server answered the check with STATUS_INSUFF_SERVER_RESOURCES"))
 	}
-	return nil
+	return notes
 }
