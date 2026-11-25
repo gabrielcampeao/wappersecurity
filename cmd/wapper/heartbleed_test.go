@@ -46,10 +46,9 @@ func tlsPortResult(port int) PortResult {
 }
 
 func TestCheckHeartbleedDetectsLiveHeartbeat(t *testing.T) {
-	// A server that reads the hello and the heartbeat request, then answers the heartbeat.
+	// A server that reads the hello and heartbeat (sent together), then answers the heartbeat.
 	port := serve(t, func(conn net.Conn) {
-		readSome(conn, second) // ClientHello
-		readSome(conn, second) // heartbeat request
+		readSome(conn, second)
 		conn.Write(heartbeatResponseRecord("wapper"))
 		conn.Close()
 	})

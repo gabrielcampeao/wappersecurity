@@ -93,13 +93,11 @@ func checkHeartbleed(result PortResult, timeout time.Duration) []Note {
 		return nil
 	}
 	defer conn.Close()
+	// Send the ClientHello and the heartbeat together, as the known Heartbleed test does.
+	// A vulnerable or heartbeat-enabled server answers without the handshake finishing, so
+	// there is no server-hello flight to wait for, which also keeps the timing robust.
 	conn.SetWriteDeadline(time.Now().Add(timeout))
-	if _, err := conn.Write(heartbeatClientHello(serverName)); err != nil {
-		return nil
-	}
-	readSome(conn, timeout) // the server hello flight, which is not needed
-	conn.SetWriteDeadline(time.Now().Add(timeout))
-	if _, err := conn.Write(heartbeatRequest()); err != nil {
+	if _, err := conn.Write(append(heartbeatClientHello(serverName), heartbeatRequest()...)); err != nil {
 		return nil
 	}
 	if heartbeatAlive(readResponse(conn, timeout)) {
