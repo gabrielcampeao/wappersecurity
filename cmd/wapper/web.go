@@ -133,6 +133,12 @@ func inspectPage(result PortResult, timeout time.Duration) (string, []Note) {
 	// Browsers ignore Strict-Transport-Security for an address (RFC 6797), so only a name is judged.
 	_, addressError := netip.ParseAddr(result.Host)
 	line, findings := describePage(fetchPage(target, result.Port, secure, "/", timeout), secure)
+	if hash := faviconHash(result, timeout); hash != "" {
+		if line != "" {
+			line += ", "
+		}
+		line += "favicon: " + hash
+	}
 	var notes []Note
 	for _, found := range findings {
 		if found[1] == hstsFinding && addressError == nil {
