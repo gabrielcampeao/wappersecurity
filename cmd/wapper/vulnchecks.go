@@ -100,8 +100,14 @@ func checkSMB(result PortResult, timeout time.Duration) []Note {
 		}
 	}
 	if smb1Enabled(tcpExchange(result.Address, result.Port, smb1Negotiate(), timeout)) {
-		notes = append(notes, portNote(result, "high",
-			"SMBv1 is enabled; it is obsolete and is the protocol of the EternalBlue family (MS17-010), which is worth confirming"))
+		// MS17-010 confirms the EternalBlue exposure itself; only report the weaker SMBv1
+		// note when the confirmation did not fire, so the report is not noisy.
+		if vuln := checkMS17010(result, timeout); len(vuln) > 0 {
+			notes = append(notes, vuln...)
+		} else {
+			notes = append(notes, portNote(result, "high",
+				"SMBv1 is enabled; it is obsolete and is the protocol of the EternalBlue family (MS17-010), which is worth confirming"))
+		}
 	}
 	return notes
 }
@@ -313,6 +319,9 @@ func protocolChecks(stop <-chan struct{}, results []PortResult, timeout time.Dur
 			jobs = append(jobs, func() []Note { return checkRDP(result, timeout) })
 		case "ldap":
 			jobs = append(jobs, func() []Note { return checkLDAP(result, timeout) })
+		}
+		if result.TLS != "" {
+			jobs = append(jobs, func() []Note { return checkHeartbleed(result, timeout) })
 		}
 	}
 	found := make([][]Note, len(jobs))

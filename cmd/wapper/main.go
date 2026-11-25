@@ -80,6 +80,8 @@ options:
                         socks5://proxy:1080 (TCP only; UDP probes are skipped)
   --activity-log FILE   append a line to FILE for every connection, as a record
                         of what was touched and when
+  --handoff DIR         write a Metasploit resource script and target lists for
+                        NetExec, nuclei and ffuf into the existing directory DIR
   --vpn                 also scan the usual VPN ports (VPN detection itself
                         always runs)
   --quick               only find open ports: no banners and no SSH, TLS, VPN,
@@ -132,7 +134,7 @@ type options struct {
 	exclude, failOn, diff         string
 	retries                       int // -1 until set, then how often silent ports are asked again
 	userAgent, sshBanner, scope   string
-	proxy, activityLog            string
+	proxy, activityLog, handoff   string
 	sequential                    bool // probe the ports in order, not at random
 	maxRate                       int  // probes a second, 0 for no limit
 }
@@ -142,7 +144,7 @@ var valueOptions = map[string]string{"-p": "ports", "--ports": "ports", "--top":
 	"-o": "output", "--output": "output", "-iL": "file", "--exclude": "exclude",
 	"--retries": "retries", "--fail-on": "fail-on", "--diff": "diff",
 	"--user-agent": "user-agent", "--ssh-banner": "ssh-banner", "--max-rate": "max-rate", "--scope": "scope",
-	"--proxy": "proxy", "--activity-log": "activity-log"}
+	"--proxy": "proxy", "--activity-log": "activity-log", "--handoff": "handoff"}
 
 func parseArgs(args []string) (*options, error) {
 	o := &options{top: len(commonPorts), timing: 3, network: "ip", retries: -1}
@@ -210,6 +212,8 @@ func parseArgs(args []string) (*options, error) {
 			o.proxy = value
 		case "activity-log":
 			o.activityLog = value
+		case "handoff":
+			o.handoff = value
 		}
 		return nil
 	}
@@ -520,6 +524,11 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 		defer file.Close()
 		dialer.log = &activityLog{w: file}
 	}
+	if o.handoff != "" {
+		if info, err := os.Stat(o.handoff); err != nil || !info.IsDir() {
+			return fail(fmt.Errorf("--handoff needs an existing directory: %s", o.handoff))
+		}
+	}
 
 	// The logo goes to stderr so that piped and redirected reports stay clean.
 	if !o.quiet && isTerminal(stderr) {
@@ -596,6 +605,15 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 		text = renderNmapXML(report)
 	default:
 		text = renderText(report, o.output == "" && useColor(stdout))
+	}
+	if o.handoff != "" {
+		for name, content := range handoffFiles(report) {
+			path := filepath.Join(o.handoff, name)
+			if writeError := os.WriteFile(path, []byte(content), 0o600); writeError != nil {
+				fmt.Fprintf(stderr, "wapper: cannot write %s: %v\n", path, writeError)
+			}
+		}
+		fmt.Fprintf(stderr, "wapper: handoff files written to %s\n", o.handoff)
 	}
 	if o.output == "" {
 		fmt.Fprintln(stdout, text)
