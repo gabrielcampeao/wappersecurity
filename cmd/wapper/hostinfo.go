@@ -76,6 +76,10 @@ type HostInfo struct {
 	RDNS     string
 	Network  string // network name and owner from the address registry
 	Provider string // "DigitalOcean (cloud/VPS)", empty when no known provider matches
+	// Filled only with --osint, for a target given by name: the domain registration.
+	Registrar  string // the registrar the domain was bought from
+	Registrant string // who registered the domain
+	Registered string // the registration date
 }
 
 // classify names the hosting provider that the given names and descriptions point to.
@@ -205,24 +209,31 @@ var rdapNetwork = func(address string) string {
 	return parseRDAP(document)
 }
 
-func describeHost(address string, reverse, online bool) HostInfo {
+func describeHost(target Target, reverse, online, osint bool) HostInfo {
 	var info HostInfo
 	if reverse {
-		info.RDNS = reverseDNS(address)
+		info.RDNS = reverseDNS(target.Address)
 	}
-	if online && isPublic(address) {
-		info.Network = rdapNetwork(address)
+	if online && isPublic(target.Address) {
+		info.Network = rdapNetwork(target.Address)
 	}
 	info.Provider = classify(info.RDNS, info.Network)
+	// With --osint, for a target given by name, read the domain registration.
+	if osint && online && target.Name != target.Address {
+		if _, err := netip.ParseAddr(target.Name); err != nil {
+			info.Registrar, info.Registrant, info.Registered = domainRDAP(target.Name)
+		}
+	}
 	return info
 }
 
 // lookupHosts describes every target. `online` allows the reverse DNS and registry queries,
-// which the name servers of the target's network and the registry see.
-func lookupHosts(stop <-chan struct{}, targets []Target, online bool) map[string]HostInfo {
+// which the name servers of the target's network and the registry see. `osint` adds the
+// domain registration lookup for targets given by name.
+func lookupHosts(stop <-chan struct{}, targets []Target, online, osint bool) map[string]HostInfo {
 	found := make([]HostInfo, len(targets))
 	limited(stop, len(targets), 32, func(index int) {
-		found[index] = describeHost(targets[index].Address, online, online && index < maxRDAPHosts)
+		found[index] = describeHost(targets[index], online, online && index < maxRDAPHosts, osint)
 	})
 	info := map[string]HostInfo{}
 	for index, target := range targets {

@@ -302,7 +302,7 @@ func TestReportShowsFindingsHostInformationAndPages(t *testing.T) {
 		Names: []string{"gw.example", "a", "b", "c", "d", "e", "f"}}
 	results := []PortResult{telnet, web}
 	notes := collectNotes(results, nil, nil, nil)
-	info := map[string]HostInfo{"10.0.0.1": {"gw.linode.com", "LINODE", "Akamai Linode (cloud/VPS)"}}
+	info := map[string]HostInfo{"10.0.0.1": {RDNS: "gw.linode.com", Network: "LINODE", Provider: "Akamai Linode (cloud/VPS)"}}
 	report := Report{Results: results, Elapsed: 1, Findings: []VpnFinding{}, Notes: notes, Info: info, Down: 3}
 	text := renderText(report, false)
 	has(t, text, "  rDNS: gw.linode.com\n  Network: LINODE\n  Hosting: Akamai Linode (cloud/VPS)")

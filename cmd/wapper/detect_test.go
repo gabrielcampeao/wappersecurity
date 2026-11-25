@@ -392,14 +392,14 @@ func TestPrivateAddressesNeverReachTheRegistry(t *testing.T) {
 	stub(t, &reverseDNS, func(string) string { return "host.linode.com" })
 	for _, address := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "172.31.77.10", "169.254.1.1",
 		"100.64.0.1", "192.0.2.1", "fe80::1%eth0", "::1", "fd00::1", "2001:db8::1", "not an address"} {
-		if info := describeHost(address, true, true); info.Network != "" {
+		if info := describeHost(Target{address, address}, true, true, false); info.Network != "" {
 			t.Errorf("%s was sent to the registry", address)
 		}
 	}
-	equal(t, describeHost("8.8.8.8", true, false).Network, "")
+	equal(t, describeHost(Target{"8.8.8.8", "8.8.8.8"}, true, false, false).Network, "")
 	equal(t, asked, 0)
-	equal(t, describeHost("8.8.8.8", true, true), HostInfo{"host.linode.com", "NET", "Akamai Linode (cloud/VPS)"})
-	equal(t, describeHost("2600:3c01::1", true, true).Network, "NET")
+	equal(t, describeHost(Target{"8.8.8.8", "8.8.8.8"}, true, true, false), HostInfo{RDNS: "host.linode.com", Network: "NET", Provider: "Akamai Linode (cloud/VPS)"})
+	equal(t, describeHost(Target{"2600:3c01::1", "2600:3c01::1"}, true, true, false).Network, "NET")
 }
 
 func jsonServer(t *testing.T, status int, body string) string {

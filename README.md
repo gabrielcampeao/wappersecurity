@@ -256,6 +256,12 @@ For every host that answered, wapper looks up the reverse DNS name and asks the 
 
 The registry query reveals the address you are looking at to a third party, and the reverse DNS query can reach the name servers of the network you are scanning. `--no-lookup` turns both off, together with the CVE query described below. Private addresses are never sent. Only the first 16 hosts of a run are looked up, because rdap.org limits anonymous clients.
 
+### OSINT: who owns the domain, and the people-search handoff
+
+`--osint` adds a passive look at the target's own records. For a target given by a name, wapper reads the domain registration from RDAP (the same rdap.org, domain side): who registered it, the registrar it was bought from and the registration date, shown as `Registrant`, `Registrar` and `Registered` in the report. Whether an address has DNS is already in the `rDNS` line.
+
+For the people-OSINT tools it writes a handoff, since wapper runs no other program and those need your own authenticated session. With `--handoff`, `--osint` also writes `osint.txt`: per scanned domain, the commands to run next — `theHarvester` and `amass` to gather emails and subdomains, then `ghunt email <email>` on a Google address and `sherlock <username>` on a handle. You run them, under your own authorization.
+
 ### Web servers
 
 For every port that answers HTTP, wapper requests the front page and reports its title, where it redirects to and the `X-Powered-By` header. It also fetches `/favicon.ico` and prints its hash in the Shodan form (MurmurHash3 of the base64 of the icon), the fingerprint you paste into Shodan to find the same application on other hosts. An HTTPS server that sends no `Strict-Transport-Security` header becomes a finding, when you scanned it by name.

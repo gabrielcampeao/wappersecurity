@@ -90,6 +90,8 @@ options:
                         runs for two or more hosts)
   --no-lookup           send nothing to third parties: no reverse DNS, no
                         address registry (RDAP) and no CVE database
+  --osint               also read the domain registration (registrar, owner)
+                        and write OSINT handoff (GHunt, Sherlock, theHarvester)
   --all                 also list closed and filtered ports
   --json                print the report as JSON
   -o FILE, --output FILE
@@ -136,6 +138,7 @@ type options struct {
 	userAgent, sshBanner, scope   string
 	proxy, activityLog, handoff   string
 	sequential                    bool // probe the ports in order, not at random
+	osint                         bool // look up the domain registration and write OSINT handoff
 	maxRate                       int  // probes a second, 0 for no limit
 }
 
@@ -151,7 +154,7 @@ func parseArgs(args []string) (*options, error) {
 	flags := map[string]*bool{"-F": &o.fast, "--fast": &o.fast, "--vpn": &o.vpn, "--quick": &o.quick,
 		"-Pn": &o.noDiscovery, "--no-lookup": &o.noLookup, "--all": &o.all, "--json": &o.json,
 		"-q": &o.quiet, "--quiet": &o.quiet, "--version": &o.showVersion, "-h": &o.showHelp,
-		"--help": &o.showHelp, "-4": &o.family4, "-6": &o.family6, "--sequential": &o.sequential}
+		"--help": &o.showHelp, "-4": &o.family4, "-6": &o.family6, "--sequential": &o.sequential, "--osint": &o.osint}
 	set := func(name, value string) error {
 		var err error
 		switch valueOptions[name] {
@@ -380,7 +383,7 @@ func detect(o *options, targets []Target, report *Report, timeout time.Duration,
 			answered = append(answered, target)
 		}
 	}
-	report.Info = lookupHosts(stop, answered, !o.noLookup)
+	report.Info = lookupHosts(stop, answered, !o.noLookup, o.osint)
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -608,7 +611,7 @@ func runUntil(stop <-chan struct{}, args []string, stdout, stderr io.Writer) int
 		text = renderText(report, o.output == "" && useColor(stdout))
 	}
 	if o.handoff != "" {
-		for name, content := range handoffFiles(report) {
+		for name, content := range handoffFiles(report, o.osint) {
 			path := filepath.Join(o.handoff, name)
 			if writeError := os.WriteFile(path, []byte(content), 0o600); writeError != nil {
 				fmt.Fprintf(stderr, "wapper: cannot write %s: %v\n", path, writeError)

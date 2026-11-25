@@ -114,7 +114,7 @@ func renderHTML(report Report) string {
 	for _, host := range byHost(report.Results) {
 		entry := htmlHost{Name: host.name, Address: host.address}
 		about := report.Info[host.address]
-		for _, label := range []htmlLabel{{"rDNS", about.RDNS}, {"Network", about.Network}, {"Hosting", about.Provider}} {
+		for _, label := range []htmlLabel{{"rDNS", about.RDNS}, {"Network", about.Network}, {"Hosting", about.Provider}, {"Registrar", about.Registrar}, {"Registrant", about.Registrant}, {"Registered", about.Registered}} {
 			if label.Value != "" && label.Value != host.name {
 				entry.About = append(entry.About, label)
 			}
