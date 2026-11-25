@@ -130,7 +130,7 @@ func TestHandoffExtraFiles(t *testing.T) {
 			{"10.0.0.9", "161/udp", "medium", "SNMP answers the public community (SNMPv1)"},
 		},
 	}
-	files := handoffFiles(report)
+	files := handoffFiles(report, false)
 	has(t, files["impacket.txt"], "nxc smb 10.0.0.1 -u '' -p ''")
 	has(t, files["impacket.txt"], "snmpwalk -v1 -c public 10.0.0.9")
 	has(t, files["searchsploit.txt"], "searchsploit OpenSSH 9.6")

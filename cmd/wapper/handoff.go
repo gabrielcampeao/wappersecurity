@@ -180,11 +180,15 @@ func searchsploitQueries(report Report) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-// handoffFiles returns every file --handoff writes: the resource script and the lists.
-func handoffFiles(report Report) map[string]string {
+// handoffFiles returns every file --handoff writes: the resource script and the lists, and
+// the OSINT commands when --osint is on.
+func handoffFiles(report Report, osint bool) map[string]string {
 	files := targetLists(report)
 	files["metasploit.rc"] = msfResourceScript(report)
 	files["impacket.txt"] = impacketCommands(report)
 	files["searchsploit.txt"] = searchsploitQueries(report)
+	if osint {
+		files["osint.txt"] = osintCommands(report)
+	}
 	return files
 }

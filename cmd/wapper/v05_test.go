@@ -203,7 +203,7 @@ func TestHTMLReportEscapesWhatServersSend(t *testing.T) {
 	notes := []Note{{"10.0.0.1", "80/tcp", "high", "finding with <b>markup</b> & more"}}
 	report := Report{Results: []PortResult{hostile}, Elapsed: 1.5, Notes: notes, Down: 2, Compared: true,
 		Findings: []VpnFinding{{"gw", "10.0.0.1", 500, "udp", "IPsec IKEv2", "vendor: <i>x</i>"}},
-		Info:     map[string]HostInfo{"10.0.0.1": {"gw.example", "NET", "Akamai Linode (cloud/VPS)"}},
+		Info:     map[string]HostInfo{"10.0.0.1": {RDNS: "gw.example", Network: "NET", Provider: "Akamai Linode (cloud/VPS)"}},
 		Changes:  []Change{{"opened", "10.0.0.1", "80/tcp", "<u>http</u>"}}}
 	page := renderHTML(report)
 	for _, part := range []string{"<!doctype html>", "gw (10.0.0.1)", "&lt;script&gt;alert(1)&lt;/script&gt;", `class="sev high"`,
@@ -439,7 +439,7 @@ func TestReviewedArgumentsAndLimits(t *testing.T) {
 
 func TestNoLookupSkipsReverseDNS(t *testing.T) {
 	stub(t, &reverseDNS, func(string) string { t.Error("reverse DNS was asked"); return "x" })
-	equal(t, lookupHosts(nil, []Target{localhost}, false)["127.0.0.1"], HostInfo{})
+	equal(t, lookupHosts(nil, []Target{localhost}, false, false)["127.0.0.1"], HostInfo{})
 }
 
 func TestQuickReportGivesNoNewFindings(t *testing.T) {

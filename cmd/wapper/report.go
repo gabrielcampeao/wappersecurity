@@ -163,7 +163,7 @@ func renderText(report Report, color bool) string {
 			lines = append(lines, fmt.Sprintf("Host: %s (%s)", host.name, host.address))
 		}
 		about := report.Info[host.address]
-		for _, label := range [][2]string{{"rDNS", about.RDNS}, {"Network", about.Network}, {"Hosting", about.Provider}} {
+		for _, label := range [][2]string{{"rDNS", about.RDNS}, {"Network", about.Network}, {"Hosting", about.Provider}, {"Registrar", about.Registrar}, {"Registrant", about.Registrant}, {"Registered", about.Registered}} {
 			if label[1] != "" && label[1] != host.name {
 				lines = append(lines, fmt.Sprintf("  %s: %s", label[0], label[1]))
 			}
@@ -276,14 +276,17 @@ type jsonFinding struct {
 }
 
 type jsonHost struct {
-	Host     string         `json:"host"`
-	Address  string         `json:"address"`
-	Ports    []jsonPort     `json:"ports"`
-	VPN      *[]jsonVPN     `json:"vpn,omitempty"`
-	RDNS     *string        `json:"rdns,omitempty"`
-	Network  *string        `json:"network,omitempty"`
-	Provider *string        `json:"provider,omitempty"`
-	Findings *[]jsonFinding `json:"findings,omitempty"`
+	Host       string         `json:"host"`
+	Address    string         `json:"address"`
+	Ports      []jsonPort     `json:"ports"`
+	VPN        *[]jsonVPN     `json:"vpn,omitempty"`
+	RDNS       *string        `json:"rdns,omitempty"`
+	Registrar  *string        `json:"registrar,omitempty"`
+	Registrant *string        `json:"registrant,omitempty"`
+	Registered *string        `json:"registered,omitempty"`
+	Network    *string        `json:"network,omitempty"`
+	Provider   *string        `json:"provider,omitempty"`
+	Findings   *[]jsonFinding `json:"findings,omitempty"`
 }
 
 type jsonReport struct {
@@ -333,6 +336,15 @@ func renderJSON(report Report) string {
 		if report.Info != nil {
 			about := report.Info[host.address]
 			entry.RDNS, entry.Network, entry.Provider = &about.RDNS, &about.Network, &about.Provider
+			if about.Registrar != "" {
+				entry.Registrar = &about.Registrar
+			}
+			if about.Registrant != "" {
+				entry.Registrant = &about.Registrant
+			}
+			if about.Registered != "" {
+				entry.Registered = &about.Registered
+			}
 		}
 		if report.Notes != nil {
 			findings := []jsonFinding{}
