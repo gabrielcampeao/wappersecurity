@@ -159,11 +159,13 @@ func TestCtrlCDuringDetectionKeepsTheScan(t *testing.T) {
 	var report jsonReport
 	equal(t, json.Unmarshal([]byte(out), &report), nil)
 	equal(t, report.Interrupted, &Interruption{"detection", 1, 1})
-	equal(t, report.Hosts[0].Ports[0].HTTP, `title: "Lab"`) // the check under way finished
+	has(t, report.Hosts[0].Ports[0].HTTP, `title: "Lab"`) // the check under way finished
 	if report.Hosts[0].Findings == nil {
 		t.Fatal("the findings gathered before Ctrl+C are missing")
 	}
-	equal(t, connections, int32(2)) // no check started after Ctrl+C
+	// The scan, then the page and the favicon of the one inspectPage check that was under
+	// way; no new check started after Ctrl+C.
+	equal(t, connections, int32(3))
 
 	// Without Ctrl+C the exposed files are asked for too.
 	code, out, _, connections = stoppedDuringDetection(t, nil, "--json")

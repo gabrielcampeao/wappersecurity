@@ -268,5 +268,5 @@ func TestInspectPageOverIPv6(t *testing.T) {
 		conn.Close()
 	})
 	line, _ := inspectPage(PortResult{Host: "::1", Address: "::1", Port: port, State: "open", Banner: "HTTP/1.1 200 OK"}, second)
-	equal(t, line, `title: "Lab"`)
+	has(t, line, `title: "Lab"`)
 }
