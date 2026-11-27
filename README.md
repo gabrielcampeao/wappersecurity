@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/mascot.svg" alt="Wappy, the wapper mascot" width="200">
+<img src="docs/assets/mascot.svg" alt="wapper logo" width="200">
 
 # wapper
 
