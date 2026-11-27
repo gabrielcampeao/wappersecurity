@@ -1,4 +1,20 @@
+<div align="center">
+
+<img src="docs/assets/mascot.svg" alt="Wappy, the wapper mascot" width="200">
+
 # wapper
+
+**Fast, dependency-free TCP port scanner for authorized penetration tests.**
+
+[![License](https://img.shields.io/github/license/gabrielcampeao/wappersecurity?label=License&color=21c7a8)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/gabrielcampeao/wappersecurity?label=release&color=5b4bb5)](https://github.com/gabrielcampeao/wappersecurity/releases/latest)
+[![Tests](https://github.com/gabrielcampeao/wappersecurity/actions/workflows/tests.yml/badge.svg)](https://github.com/gabrielcampeao/wappersecurity/actions/workflows/tests.yml)
+[![Go](https://img.shields.io/github/go-mod/go-version/gabrielcampeao/wappersecurity?label=Go&color=00ADD8)](go.mod)
+[![Stars](https://img.shields.io/github/stars/gabrielcampeao/wappersecurity?label=stars&color=5b4bb5)](https://github.com/gabrielcampeao/wappersecurity/stargazers)
+
+[Install](#install) · [Usage](#usage) · [How it works](#how-it-works) · [Roadmap](#roadmap) · [Legal](#legal)
+
+</div>
 
 wapper is a TCP port scanner written in Go for the reconnaissance phase of an authorized penetration test. It finds open ports on a host or a network range and then, without being asked, reads the banner of each service, audits SSH servers, reads TLS certificates, detects VPN services and names the hosting provider behind the address. A list of findings with a severity closes the report. It is one static binary built from the Go standard library alone, and it runs without root.
 
