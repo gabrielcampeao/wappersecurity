@@ -30,9 +30,9 @@ cd wappersecurity
 sh install.sh
 ```
 
-On Windows, download `wapper-windows-amd64.exe` from the releases page instead.
+On Windows, run the same commands in Git Bash, or download `wapper-windows-amd64.exe` from the releases page.
 
-`install.sh` puts the binary at `~/.local/bin/wapper`. With Go 1.21 or newer installed it builds from the source. Without Go it downloads the binary of the latest release for your system, with the GitHub CLI when it is installed and with curl or wget otherwise. While this repository is private only the GitHub CLI can download, after `gh auth login`. Pass another folder to install elsewhere, for example `sudo sh install.sh /usr/local/bin`. To update, pull and run it again. To remove wapper, delete that file.
+`install.sh` puts the binary at `~/.local/bin/wapper`. With Go 1.21 or newer installed it builds from the source. Without Go it downloads the binary of the latest release for your system, with the GitHub CLI when it is installed and with curl or wget otherwise. Pass another folder to install elsewhere, for example `sudo sh install.sh /usr/local/bin`. To update, pull and run it again. To remove wapper, delete that file.
 
 With Go you can also install it in one step:
 

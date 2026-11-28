@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs the wapper command for the current user. Works on Linux, macOS and BSD.
+# Installs the wapper command for the current user. Works on Linux, macOS, BSD and
+# Windows (Git Bash, MSYS2 or Cygwin).
 #
 # wapper is one static binary with no dependencies. When Go is installed, this script
 # builds it from the source in this folder. Without Go it downloads the binary of the
@@ -10,11 +11,17 @@ cd "$(dirname "$0")"
 target="${1:-$HOME/.local/bin}"
 repository="gabrielcampeao/wappersecurity"
 
+system="$(uname -s | tr '[:upper:]' '[:lower:]')"
+exe=""
+case "$system" in
+    mingw*|msys*|cygwin*) system=windows; exe=".exe" ;;
+esac
+bin="$target/wapper$exe"
+
 mkdir -p "$target"
 if command -v go >/dev/null 2>&1; then
-    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$target/wapper" ./cmd/wapper
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o "$bin" ./cmd/wapper
 else
-    system="$(uname -s | tr '[:upper:]' '[:lower:]')"
     case "$(uname -m)" in
         x86_64|amd64) machine=amd64 ;;
         aarch64|arm64) machine=arm64 ;;
@@ -23,7 +30,7 @@ else
         *) echo "install.sh: no release binary for $(uname -m). Install Go and run this again." >&2
            exit 1 ;;
     esac
-    asset="wapper-$system-$machine"
+    asset="wapper-$system-$machine$exe"
     base="https://github.com/$repository/releases/latest/download"
     url="$base/$asset"
     echo "Go not found, downloading $asset from the latest release"
@@ -74,9 +81,9 @@ else
         exit 1
     fi
     chmod +x "$target/wapper.download"
-    mv "$target/wapper.download" "$target/wapper"
+    mv -f "$target/wapper.download" "$bin"
 fi
-echo "Installed $("$target/wapper" --version) to $target/wapper"
+echo "Installed $("$bin" --version) to $bin"
 
 case ":$PATH:" in
     *":$target:"*) ;;
