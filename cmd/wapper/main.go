@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	version   = "0.6.0"
+	version   = "0.7.0"
 	fastPorts = 20
 	logoArt   = `
  _      ______ _____  ____  ___  _____
